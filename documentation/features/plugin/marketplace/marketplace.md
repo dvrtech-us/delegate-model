@@ -7,7 +7,7 @@ The repo root is itself a marketplace containing exactly one plugin, `delegate-m
 ## User flow
 
 1. Claude Code: `claude plugin marketplace add dvrtech-us/delegate-model`, then `claude plugin install delegate-model@delegate-model`.
-2. Codex CLI: `codex plugin marketplace add dvrtech-us/delegate-model` (or a local checkout path), then `codex plugin add delegate-model@delegate-model`. Local add+install was smoked 2026-09-14 (installed, enabled, 1.0.0).
+2. Codex CLI: `codex plugin marketplace add dvrtech-us/delegate-model` (or a local checkout path), then `codex plugin add delegate-model@delegate-model`. Local add+install was smoked 2026-09-14 with 1.0.0; it has not been repeated for 2.0.0.
 3. Grok TUI: point the TUI at this plugin’s `skills/` directory.
 4. The six skills become available. Under Claude they are also `/delegate-model:<name>`.
 5. For local development, `claude --plugin-dir ./plugins/delegate-model` and `/reload-plugins`.

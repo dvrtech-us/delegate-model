@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Shared primitives for delegate.js (one-shot CLIs) and acp.js (ACP JSON-RPC).
+ * Shared primitives: finding and starting programs, the envelope, worktrees, stopping processes.
  * Zero npm dependencies. Not a launch file.
  */
 
@@ -15,7 +15,6 @@ const TEXT_LIMIT = 20000;
 const KILL_GRACE_MS = 5000;
 const DEFAULT_TIMEOUT_SECS = 1800;
 const DEFAULT_MAX_DEPTH = 1;
-const HANDSHAKE_TIMEOUT_MS = 10000;
 const EXTRA_BIN_DIRS = [
   path.join(os.homedir(), '.grok', 'bin'),
   path.join(os.homedir(), '.local', 'bin'),
@@ -25,10 +24,10 @@ const EXTRA_BIN_DIRS = [
 ];
 const DEFAULT_PATHEXT = ['.COM', '.EXE', '.BAT', '.CMD'];
 const ALLOWED_PATHEXT = new Set(DEFAULT_PATHEXT);
-const AUTH_RE = /unauthorized|\b401\b|not authenticated|api key|\blogin\b/i;
+const AUTH_RE = /unauthorized|\b401\b|not authenticated|authentication required|not logged in|(invalid|missing|no) api key/i;
 const QUOTA_RE = /\b429\b|rate limit|quota|out of credits/i;
 const UNKNOWN_SESSION_RE = /unknown session|invalid session|session not found|no rollout found|session get failed|no session id or title matched/i;
-const PLUGIN_VERSION = '1.0.0';
+const PLUGIN_VERSION = '2.0.0';
 
 let emitted = false;
 let activeChild = null;
@@ -55,12 +54,6 @@ function recursionDepth() {
 function maxRecursionDepth() {
   const n = Number(process.env.DELEGATE_MAX_DEPTH);
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_MAX_DEPTH;
-}
-
-function childEnv() {
-  const env = Object.assign({}, process.env);
-  env.DELEGATE_DEPTH = String(recursionDepth() + 1);
-  return env;
 }
 
 function extraBinDirs() {
@@ -240,13 +233,27 @@ function mkdir0700(dir) {
   }
 }
 
+/** Write everything before returning: process.exit() drops whatever a slow reader has not taken from the pipe. */
+function writeStdout(text) {
+  const buf = Buffer.from(text);
+  let at = 0;
+  while (at < buf.length) {
+    try {
+      at += fs.writeSync(1, buf, at);
+    } catch (err) {
+      if (err.code !== 'EAGAIN') return; // the reader has gone
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+}
+
 function emit(envelope, code) {
   if (emitted) {
     process.exit(code);
     return;
   }
   emitted = true;
-  process.stdout.write(JSON.stringify(envelope, null, 2) + '\n');
+  writeStdout(JSON.stringify(envelope, null, 2) + '\n');
   process.exit(code);
 }
 
@@ -275,6 +282,12 @@ function baseEnvelope(partial) {
       stderrTail: '',
       rawLog: null,
       error: null,
+      schemaVersion: 2,
+      sandbox: null,
+      permissions: [],
+      changes: null,
+      warnings: [],
+      agentInfo: null,
     },
     partial
   );
@@ -295,16 +308,11 @@ function failUsage(message, extra) {
   );
 }
 
-function takeValue(argv, i, eqVal) {
-  if (eqVal !== undefined && eqVal !== '') return { value: eqVal, next: i };
-  if (i >= argv.length) return { value: null, next: i, missing: true };
-  return { value: argv[i], next: i + 1 };
-}
-
 function git(cwd, gitArgs, timeoutMs) {
   return spawnSync('git', ['-C', cwd].concat(gitArgs), {
     encoding: 'utf8',
     timeout: timeoutMs || 15000,
+    maxBuffer: 64 * 1024 * 1024,
     env: process.env,
   });
 }
@@ -312,12 +320,6 @@ function git(cwd, gitArgs, timeoutMs) {
 function isGitRepo(cwd) {
   const r = git(cwd, ['rev-parse', '--is-inside-work-tree'], 8000);
   return r.status === 0 && String(r.stdout || '').trim() === 'true';
-}
-
-function captureGitStatus(cwd) {
-  const r = git(cwd, ['status', '--short'], 15000);
-  if (r.status !== 0) return '';
-  return r.stdout || '';
 }
 
 function ensureWorktree(cwd, name) {
@@ -346,11 +348,10 @@ function ensureWorktree(cwd, name) {
 function killProcessTree(child) {
   if (!child || child.pid == null) return;
   if (process.platform === 'win32') {
-    try {
-      child.kill();
-    } catch {
-      /* ignore */
-    }
+    // npm shims run through cmd.exe, so the agent itself is a grandchild. /T ends the whole tree.
+    const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    const r = spawnSync(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 });
+    if (r.error || r.status !== 0) child.kill();
     return;
   }
   try {
@@ -403,6 +404,10 @@ process.on('SIGTERM', () => {
   killActiveChildGroup();
   process.exit(143);
 });
+process.on('SIGHUP', () => {
+  killActiveChildGroup();
+  process.exit(129);
+});
 process.on('SIGINT', () => {
   killActiveChildGroup();
   process.exit(130);
@@ -417,23 +422,10 @@ function appendRaw(rawLogPath, tag, chunk) {
   }
 }
 
-function writeRunFiles(runDir, { argv, brief, envelope, text }) {
-  mkdir0700(runDir);
-  fs.writeFileSync(path.join(runDir, 'argv.json'), JSON.stringify(argv, null, 2) + '\n');
-  fs.writeFileSync(path.join(runDir, 'stdin.txt'), brief == null ? '' : String(brief));
-  fs.writeFileSync(path.join(runDir, 'text.md'), text == null ? '' : String(text));
-  fs.writeFileSync(path.join(runDir, 'envelope.json'), JSON.stringify(envelope, null, 2) + '\n');
-}
-
-function defaultRunDir(backend, runDirOpt) {
-  const pluginData =
-    process.env.CLAUDE_PLUGIN_DATA || path.join(os.homedir(), '.claude', 'plugins', 'data', 'delegate-model');
-  return runDirOpt || path.join(pluginData, 'runs', `${nowStamp()}-${backend}-${randHex(3)}`);
-}
-
 function resolveTimeoutSecs(optsTimeout) {
   if (optsTimeout != null) return optsTimeout;
-  if (Number(process.env.DELEGATE_TIMEOUT_SECS) > 0) return Number(process.env.DELEGATE_TIMEOUT_SECS);
+  const fromEnv = Number(process.env.DELEGATE_TIMEOUT_SECS);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
   return DEFAULT_TIMEOUT_SECS;
 }
 
@@ -491,27 +483,6 @@ function prepareCwd(opts, extra) {
   return { effectiveCwd, worktreeInfo };
 }
 
-function waitForChildExit(child, graceMs) {
-  return new Promise((resolve) => {
-    if (!child || child.killed || child.exitCode != null) {
-      resolve();
-      return;
-    }
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      resolve();
-    };
-    child.once('close', finish);
-    killProcessTree(child);
-    setTimeout(() => {
-      forceKillProcessTree(child);
-      setTimeout(finish, 200);
-    }, graceMs == null ? KILL_GRACE_MS : graceMs);
-  });
-}
-
 module.exports = {
   spawn,
   spawnSync,
@@ -522,7 +493,6 @@ module.exports = {
   KILL_GRACE_MS,
   DEFAULT_TIMEOUT_SECS,
   DEFAULT_MAX_DEPTH,
-  HANDSHAKE_TIMEOUT_MS,
   EXTRA_BIN_DIRS,
   DEFAULT_PATHEXT,
   AUTH_RE,
@@ -533,7 +503,6 @@ module.exports = {
   usageText,
   recursionDepth,
   maxRecursionDepth,
-  childEnv,
   extraBinDirs,
   nowStamp,
   randHex,
@@ -552,10 +521,8 @@ module.exports = {
   emit,
   baseEnvelope,
   failUsage,
-  takeValue,
   git,
   isGitRepo,
-  captureGitStatus,
   ensureWorktree,
   killProcessTree,
   forceKillProcessTree,
@@ -563,10 +530,7 @@ module.exports = {
   getActiveChild,
   killActiveChildGroup,
   appendRaw,
-  writeRunFiles,
-  defaultRunDir,
   resolveTimeoutSecs,
   refuseIfNested,
   prepareCwd,
-  waitForChildExit,
 };

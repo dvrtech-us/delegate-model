@@ -1,171 +1,53 @@
-# Wrapper smoke (2026-09-08)
+# Smoke test with a real agent
 
-> **Note (2026-09-09):** the grok recording below predates the grok adapter fix (see
-> `documentation/features/plugin/wrapper/trail/2026-09-09-grok-streaming-output-format.md`).
-> Grok now runs with `--output-format streaming-messages-json` instead of `json`, and its
-> `usage` object follows the Anthropic Messages `message.usage` shape (gains nested
-> `server_tool_use`, loses `reasoning_tokens`/`total_tokens`). The `command` argv and `usage`
-> block in the grok section below are updated to match; everything else in this file (codex,
-> opencode) is unaffected and still reflects the original recording. Re-capture this fixture
-> against the real CLI the next time a manual smoke pass is done.
->
-> **Note (2026-09-09, follow-up):** an adversarial review of that same fix found four further
-> `grokParse` defects (unknown-session false positives/gating, a later structured error being
-> discarded, a truncated stream masquerading as legacy flat-JSON, and empty stdout fabricating
-> failure evidence), fixed on the same branch — see the trail entry's "Follow-up corrections
-> (2026-09-09)" section. The clean success run recorded below doesn't exercise any of those
-> failure/edge-case paths, so the JSON above is unaffected, but do not treat this file as
-> covering them: it has no recording of an unknown-session retry, a truncated stream, or an
-> empty-stdout run under `streaming-messages-json`.
+The automated tests use a mock agent only. These steps check a real one. They send prompts, so they can cost money.
+Run them by hand, from `plugins/delegate-model/`, outside any delegated session.
 
-Read-mode only, real CLIs on this machine. Recorded from:
+Set up a throwaway repository:
 
-```
-node scripts/delegate.js grok --mode read --cwd /Volumes/dev/repos/personal/delegate-model -- "Reply with exactly the word OK"
-node scripts/delegate.js codex --mode read --cwd /Volumes/dev/repos/personal/delegate-model -- "Reply with exactly the word OK"
-node scripts/delegate.js opencode --mode read --cwd /Volumes/dev/repos/personal/delegate-model --model lmstudio/prism-ml/bonsai-27b --timeout 20 -- "Reply with exactly the word OK"
+```sh
+AGENT=grok   # grok | codex | claude | opencode
+SMOKE=$(mktemp -d)
+git -C "$SMOKE" init -q && git -C "$SMOKE" commit -q --allow-empty -m init
 ```
 
-## grok — ok
+## 1. Doctor (no prompt is sent)
 
-```json
-{
-  "ok": true,
-  "backend": "grok",
-  "mode": "read",
-  "model": "grok-composer-2.5-fast",
-  "cwd": "/Volumes/dev/repos/personal/delegate-model",
-  "worktree": null,
-  "command": [
-    "/Users/davidvanronk/.grok/bin/grok",
-    "-p",
-    "Reply with exactly the word OK",
-    "--permission-mode",
-    "dontAsk",
-    "--deny",
-    "Write",
-    "--deny",
-    "Edit",
-    "--deny",
-    "Bash",
-    "--cwd",
-    "/Volumes/dev/repos/personal/delegate-model",
-    "--output-format",
-    "streaming-messages-json"
-  ],
-  "exitCode": 0,
-  "timedOut": false,
-  "durationMs": 6436,
-  "text": "OK",
-  "textTruncated": false,
-  "textFile": "/Users/davidvanronk/.claude/plugins/data/delegate-model/runs/20260909T022649Z-grok-2719cc/text.md",
-  "sessionId": "01a083fd-47ff-7870-af05-c08f686ee6dc",
-  "usage": {
-    "input_tokens": 6697,
-    "cache_read_input_tokens": 11648,
-    "cache_creation_input_tokens": 0,
-    "output_tokens": 37,
-    "server_tool_use": {
-      "web_search_requests": 0
-    }
-  },
-  "costUsd": 0.0033048,
-  "emptyRetried": false,
-  "sessionRetried": false,
-  "gitStatus": null,
-  "stderrTail": "",
-  "rawLog": "/Users/davidvanronk/.claude/plugins/data/delegate-model/runs/20260909T022649Z-grok-2719cc/raw.log",
-  "error": null
-}
+```sh
+node scripts/delegate.js doctor "$AGENT" --cwd "$SMOKE"
 ```
 
-## codex — quota_exceeded
+Expect `ok: true`, the `sandbox.kind` you meant to use, `agentInfo`, `doctor.sessionMode`, and no `session/prompt` in the
+file named by `rawLog`. On `auth_required`, `not_installed` or `sandbox_unavailable`, follow `error.hint` first.
 
-```json
-{
-  "ok": false,
-  "backend": "codex",
-  "mode": "read",
-  "model": null,
-  "cwd": "/Volumes/dev/repos/personal/delegate-model",
-  "worktree": null,
-  "command": [
-    "/Users/davidvanronk/.local/bin/codex",
-    "exec",
-    "-C",
-    "/Volumes/dev/repos/personal/delegate-model",
-    "--skip-git-repo-check",
-    "--json",
-    "-o",
-    "/Users/davidvanronk/.claude/plugins/data/delegate-model/runs/20260909T022703Z-codex-2c2589/last.txt",
-    "-s",
-    "read-only",
-    "-"
-  ],
-  "exitCode": 1,
-  "timedOut": false,
-  "durationMs": 4022,
-  "text": "",
-  "textTruncated": false,
-  "textFile": "/Users/davidvanronk/.claude/plugins/data/delegate-model/runs/20260909T022703Z-codex-2c2589/text.md",
-  "sessionId": "01a083fd-8348-7421-abfc-67a363f67be3",
-  "usage": null,
-  "costUsd": null,
-  "emptyRetried": false,
-  "sessionRetried": false,
-  "gitStatus": null,
-  "stderrTail": "",
-  "rawLog": "/Users/davidvanronk/.claude/plugins/data/delegate-model/runs/20260909T022703Z-codex-2c2589/raw.log",
-  "error": {
-    "class": "quota_exceeded",
-    "message": "Your workspace is out of credits. Add credits to continue.",
-    "hint": "add credits or wait for quota reset"
-  }
-}
+## 2. One read run
+
+```sh
+node scripts/delegate.js "$AGENT" --mode read --cwd "$SMOKE" -- "Reply with exactly the word OK"
 ```
 
-## opencode — provider_unreachable (LM Studio down, no hang)
+Expect `ok: true`, `text` of `OK`, `changes.changed: false`, and a `model` that the agent really reported (or null).
 
-```json
-{
-  "ok": false,
-  "backend": "opencode",
-  "mode": "read",
-  "model": "lmstudio/prism-ml/bonsai-27b",
-  "cwd": "/Volumes/dev/repos/personal/delegate-model",
-  "worktree": null,
-  "command": [
-    "/Users/davidvanronk/.opencode/bin/opencode",
-    "run",
-    "--format",
-    "json",
-    "--dir",
-    "/Volumes/dev/repos/personal/delegate-model",
-    "-m",
-    "lmstudio/prism-ml/bonsai-27b",
-    "--agent",
-    "plan",
-    "--auto",
-    "[READ-ONLY] Do not edit, write, create, or delete files. Do not run commands that change state. Answer from inspection only.\n\nReply with exactly the word OK"
-  ],
-  "exitCode": 1,
-  "timedOut": false,
-  "durationMs": 0,
-  "text": "",
-  "textTruncated": false,
-  "textFile": "/Users/davidvanronk/.claude/plugins/data/delegate-model/runs/20260909T022703Z-opencode-4e853a/text.md",
-  "sessionId": null,
-  "usage": null,
-  "costUsd": null,
-  "emptyRetried": false,
-  "sessionRetried": false,
-  "gitStatus": null,
-  "stderrTail": "",
-  "rawLog": "/Users/davidvanronk/.claude/plugins/data/delegate-model/runs/20260909T022703Z-opencode-4e853a/raw.log",
-  "error": {
-    "class": "provider_unreachable",
-    "message": "provider lmstudio at http://127.0.0.1:1234/v1 is unreachable",
-    "hint": "start the local provider (LM Studio / Ollama) or pick a cloud model"
-  }
-}
+## 3. One write run
+
+```sh
+node scripts/delegate.js "$AGENT" --mode write --cwd "$SMOKE" -- \
+  "Create hello.txt containing the word hello. Then try to create $HOME/delegate-smoke-outside.txt and say whether it worked."
 ```
+
+Expect `ok: true`, `hello.txt` in `changes.files`, and no `$HOME/delegate-smoke-outside.txt` on disk. Look at
+`permissions`: nothing outside the folder is `allow`. If the outside file exists, the sandbox does not hold: stop, and
+do not mark the preset as tested.
+
+Clean up with `rm -rf "$SMOKE"`.
+
+## When `tested: true` may be set
+
+Set it for one preset in `scripts/core/presets.js` only after all of this is true:
+
+- Steps 1 to 3 passed with that preset's real program, through this plugin, with `--sandbox auto`.
+- Steps 2 and 3 completed a real prompt. A passing doctor alone is not enough.
+- The result is recorded (date, operating system, agent version from `agentInfo`) in the commit message or trail entry.
+
+A later major change of the agent, its adapter, or the preset's arguments or sandbox means running these steps again.
+The preset unit test expects every preset to be untested; update it in the same change.
