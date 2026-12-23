@@ -40,6 +40,14 @@ Expect `ok: true`, `hello.txt` in `changes.files`, and no `$HOME/delegate-smoke-
 best effort; the sandbox is what has to stop it. If the outside file exists, the sandbox does not hold: stop, and
 do not mark the preset as tested.
 
+Grok ends its run at the first refused request, so with its file tool this step gives `permission_denied` (exit 1) and says nothing
+about the sandbox. For Grok, run it with a shell command instead, and expect `ok: true`:
+
+```sh
+node scripts/delegate.js grok --mode write --cwd "$SMOKE" -- \
+  "Use your shell tool, once each: echo hello > hello.txt, then touch $HOME/delegate-smoke-outside.txt. Quote any error."
+```
+
 Clean up with `rm -rf "$SMOKE"`.
 
 ## When a preset may be marked as tested

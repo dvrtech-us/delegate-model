@@ -102,7 +102,7 @@ describe('cli', { concurrency: 8, skip: h.posixSkip }, () => {
     const rows = JSON.parse(r.stdout);
     const by = Object.fromEntries(rows.map((x) => [x.name, x]));
     const linux = process.platform === 'linux';
-    for (const [name, tested] of [['grok', false], ['codex', linux], ['opencode', false], ['claude', linux]]) assert.deepStrictEqual([by[name].installed, by[name].tested], [true, tested], name);
+    for (const [name, tested] of [['grok', linux], ['codex', linux], ['opencode', false], ['claude', linux]]) assert.deepStrictEqual([by[name].installed, by[name].tested], [true, tested], name);
     assert.strictEqual(by.claude.sandbox, 'bwrap');
     assert.strictEqual(by.codex.sandbox, 'native');
     assert.strictEqual(by.codex.program, 'codex-acp');
@@ -110,6 +110,6 @@ describe('cli', { concurrency: 8, skip: h.posixSkip }, () => {
     const table = await h.exec(w, h.DELEGATE, ['agents']);
     assert.strictEqual(table.code, 0);
     assert.strictEqual(table.stdout.trim().split('\n').length, rows.length);
-    assert.match(table.stdout, /^grok\s+installed\s+untested\s+native$/m);
+    assert.match(table.stdout, /^opencode\s+installed\s+untested\s+bwrap$/m);
   });
 });

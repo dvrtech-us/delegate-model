@@ -60,6 +60,7 @@ function grok() {
   const native = canSandbox() ? { read: 'read-only', write: 'workspace' } : null;
   return define({
     name: 'grok',
+    testedOn: ['linux'],
     title: 'Grok',
     bin: 'grok',
     native,

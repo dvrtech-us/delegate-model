@@ -297,4 +297,9 @@ describe('regressions', { concurrency: 4, skip: h.posixSkip }, () => {
     assert.strictEqual(await text([chunk('same ', 'a'), tool, chunk('message', 'a')]), 'same message');
     assert.strictEqual(await text([tool, chunk('no '), chunk('ids.'), tool, chunk('Next')]), 'no ids.\n\nNext');
   });
+
+  test('usage reported under _meta is kept', async () => {
+    const { e } = await h.delegate(h.world(), 'grok', { mock: { metaUsage: { totalTokens: 7 } } });
+    assert.deepStrictEqual(e.usage, { totalTokens: 7 });
+  });
 });

@@ -10,7 +10,7 @@
  *   setMode ('accept'|'refuse'|'ignore'|'revert-before'|'revert-after'), setModel ('accept'|'refuse'),
  *   errors {method: {code,message}}, silent [method], afterNew [update], history [update],
  *   modelSetsMode (mode id), saveOnEnd (file written 200 ms after stdin closes),
- *   stderr, noise, onCancel ('stop'|'ignore'), stopReason, usage, ignoreSigterm, pidFile, emptyOnce, steps [step].
+ *   stderr, noise, onCancel ('stop'|'ignore'), stopReason, usage, metaUsage, ignoreSigterm, pidFile, emptyOnce, steps [step].
  *   onRetry (settings that replace these once the emptyOnce file exists).
  * Any step takes repeat (a count).
  * Steps run on session/prompt; what they observe is added to the answer text in [brackets], unless the step is quiet.
@@ -168,6 +168,7 @@ async function prompt() {
   for (const s of steps) for (let n = s.repeat || 1; n > 0; n--) if (!(await step(s))) return;
   const result = { stopReason: cfg.stopReason || 'end_turn' };
   if (cfg.usage) result.usage = cfg.usage;
+  if (cfg.metaUsage) result._meta = { usage: cfg.metaUsage };
   send({ id: promptId, result });
 }
 

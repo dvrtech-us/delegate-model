@@ -500,7 +500,8 @@ async function runSession(o) {
       });
       collecting = false;
       out.stopReason = res.stopReason || null;
-      if (res.usage && typeof res.usage === 'object') out.usage = Object.assign({}, out.usage, res.usage);
+      const usage = res.usage || (res._meta && res._meta.usage); // Grok reports it under _meta
+      if (usage && typeof usage === 'object') out.usage = Object.assign({}, out.usage, usage);
       if (abort) throw abort;
       if (out.timedOut) throw new ClientError('timeout', 'agent exceeded --timeout');
       if (out.stopReason !== 'end_turn') {
