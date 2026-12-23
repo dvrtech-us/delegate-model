@@ -7,8 +7,11 @@
  * BEST EFFORT: it reads the command text only. It cannot see what a script file,
  * an interpreter one-liner (python -c, node -e), a Makefile, a package script,
  * a repository or user git alias, or a shell function from a profile will do,
- * and it does not track every way a shell can build a word. Paths are checked
- * at decision time, so a later symlink swap is not seen.
+ * and it does not track every way a shell can build a word. Loop bodies are read
+ * once, so a value set late in a body is not seen at its start, and the effect
+ * of a function call on variables is not followed. A "cd" that may not have run
+ * counts as run when its folder exists. Paths are checked at decision time, so a
+ * later symlink swap is not seen.
  */
 
 const fs = require('fs');
@@ -23,11 +26,19 @@ const MAX_COMMAND = 200000;
 const MAX_NESTING = 50;
 const MAX_GLOB_ENTRIES = 20000;
 const MAX_BRACE_WORD = 4096;
+const MAX_WORK = 5e6; // about half a second
 
 class Deny extends Error {}
 const deny = (reason) => {
   throw new Deny(reason);
 };
+
+// Work done by the current decide() call, which is synchronous. One unit is roughly 0.1 microseconds.
+let work = 0;
+function spend(units) {
+  work += units;
+  if (work > MAX_WORK) deny('command too complex to check');
+}
 
 // ---------------------------------------------------------------- paths
 
@@ -36,17 +47,20 @@ function resolveReal(input) {
   if (input.includes('\0')) deny('path contains a NUL byte');
   const root = path.parse(input).root || path.sep;
   let cur = root;
-  const queue = input.slice(root.length).split('/');
+  const queue = input.slice(root.length).split('/').reverse(); // next component last
   let links = 0;
   let missing = false;
   while (queue.length) {
-    const part = queue.shift();
+    const part = queue.pop();
+    spend(10);
     if (part === '' || part === '.') continue;
     if (part === '..') {
+      spend(cur.length);
       cur = path.dirname(cur);
       missing = false;
       continue;
     }
+    spend(50 + cur.length);
     const next = path.join(cur, part);
     if (!missing) {
       let st = null;
@@ -60,7 +74,7 @@ function resolveReal(input) {
         if (++links > MAX_LINKS) deny('symlink loop');
         const target = fs.readlinkSync(next);
         if (path.isAbsolute(target)) cur = path.parse(target).root;
-        queue.unshift(...target.split('/'));
+        queue.push(...target.split('/').reverse());
         continue;
       }
     }
@@ -254,9 +268,11 @@ function checkRead(cwd, cwdReal, paths, kind) {
 function readHeredoc(s, i, delim, stripTabs) {
   const body = [];
   while (i < s.length) {
+    spend(2);
     let end = s.indexOf('\n', i);
     if (end < 0) end = s.length;
     const line = s.slice(i, end);
+    spend(line.length >> 5);
     i = end + 1;
     if ((stripTabs ? line.replace(/^\t+/, '') : line) === delim) return { body: body.join('\n'), next: Math.min(i, s.length), closed: true };
     body.push(line);
@@ -345,6 +361,7 @@ function readExpansion(s, i, word, quoted = false) {
   const n = s[i + 1];
   if (n === '(') {
     const end = closingParen(s, i + 2);
+    spend(end - i);
     const inner = s.slice(i + 2, end - 1);
     if (inner.startsWith('(') && inner.endsWith(')')) scanSubs(inner, word);
     else word.subs.push(inner);
@@ -364,7 +381,8 @@ function readExpansion(s, i, word, quoted = false) {
     if (end < 0) deny('command cannot be parsed');
     const inner = s.slice(i + 2, end);
     scanSubs(inner, word);
-    word.parts.push({ variable: /^\w+$/.test(inner) ? inner : '{', quoted });
+    const name = /^(\w+)(:?-)?$/.exec(inner); // "${X:-}" is $X, or nothing
+    word.parts.push({ variable: name ? name[1] : '{', quoted });
     return end + 1;
   }
   const m = /^(?:[A-Za-z_]\w*|[0-9@*#?$!-])/.exec(s.slice(i + 1));
@@ -512,35 +530,81 @@ function tokenize(src) {
 
 const REDIRECTS = new Set(['<', '>', '>>', '>&', '<&', '&>', '&>>', '>|', '<>', '<<', '<<-', '<<<']);
 
-/** Simple commands plus subshell markers. Each command knows the operators around it. */
+const BLOCK_START = ['if', 'while', 'until', '{'];
+const BLOCK_END = ['fi', 'done', 'esac', '}'];
+const BLOCK_PART = [...BLOCK_START, 'then', 'do', 'else', 'elif'];
+const isPipe = (op) => op === '|' || op === '|&';
+const rawText = (w) => w.parts.map((p) => p.text || '$').join('');
+const bareText = (w) => (w.quoted ? '' : rawText(w)); // a quoted word is never a keyword
+
+/** Can a keyword follow these words? Yes after nothing, "!", "time", "function NAME" and "coproc [NAME]". */
+function keywordCanFollow(words) {
+  if (words.length > 4) return false;
+  const lead = words.map(rawText);
+  while (['!', 'time', '-p'].includes(lead[0])) lead.shift();
+  return !lead.length || (lead[0] === 'function' && lead.length === 2) || (lead[0] === 'coproc' && lead.length <= 2);
+}
+
+/**
+ * Simple commands, each with the operators around it. Extra items: {group} for "(" and ")", {keyword} for a word such as
+ * "then", {branch} for the start of a case branch. opens / closes mark a block, always one that is sure to run. background marks the first item of a
+ * list that ends in "&": all of it runs in one subshell, which a {group: ')'} item ends.
+ */
 function parseCommands(src) {
   const items = [];
   const fresh = (before) => ({ words: [], redirects: [], inputs: [], subs: [], before, after: ';' });
   let cmd = fresh(';');
   const tokens = tokenize(src);
+  let start = 0; // first item of the current list
+  const outer = []; // the same for the enclosing blocks and groups
+  const leave = () => (start = outer.length ? outer.pop() : items.length);
   const end = (op) => {
     cmd.after = op;
     if (cmd.words.length || cmd.redirects.length || cmd.subs.length) items.push(cmd);
     else if (op === '\n') return; // a line break after "|" or "&&" continues the list
     cmd = fresh(op);
+    if (op === '&&' || op === '||' || isPipe(op)) return;
+    if (op === '&' && items.length > start) {
+      items[start].background = true;
+      items.push({ group: ')' });
+    }
+    start = items.length;
   };
-  const text = (w) => (w ? w.parts.map((p) => p.text || '$').join('') : '');
   let cases = 0;
   // Case patterns are not commands. Skips them, up to their ")"; stops at "esac".
-  const skipPattern = (i) => {
+  const skipPattern = (i, before) => {
+    const branch = { branch: true, before, isDefault: false };
     for (; i < tokens.length; i++) {
       const t = tokens[i];
-      if (t.word && text(t.word) === 'esac') return i - 1;
-      if (t.word) cmd.subs.push(...t.word.subs);
-      else if (t.op === ')') return i;
+      if (t.word) {
+        const text = bareText(t.word);
+        if (text === 'esac') return i - 1;
+        if (text === '*') branch.isDefault = true;
+        cmd.subs.push(...t.word.subs);
+      } else if (t.op === ')') break;
     }
+    items.push(branch);
+    start = items.length;
     return i;
   };
+  const lastTestEnd = tokens.findLastIndex((t) => t.word && bareText(t.word) === ']]');
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t.word) {
       const next = tokens[i + 1];
-      if (next && next.op === '(' && /^[A-Za-z_]\w*\+?=$/.test(text(t.word))) {
+      const text = bareText(t.word);
+      const first = keywordCanFollow(cmd.words);
+      if (first && BLOCK_PART.includes(text)) {
+        const opens = BLOCK_START.includes(text);
+        if (opens) outer.push(start);
+        const last = items[items.length - 1];
+        const isFunction = cmd.words.length > 0 || (!!last && last.group === ')');
+        items.push(Object.assign(cmd, { words: [], keyword: text, opens, always: text === '{' && !isFunction }));
+        cmd = fresh(isPipe(cmd.before) ? cmd.before : ';');
+        start = items.length;
+        continue;
+      }
+      if (next && next.op === '(' && /^[A-Za-z_]\w*\+?=$/.test(text)) {
         // An array: its elements are data, and its value is not tracked.
         const array = { parts: [...t.word.parts, { variable: '{', quoted: true }], subs: [] };
         for (i += 2; i < tokens.length && tokens[i].op !== ')'; i++) if (tokens[i].word) array.subs.push(...tokens[i].word.subs);
@@ -548,17 +612,34 @@ function parseCommands(src) {
         cmd.subs.push(...array.subs);
         continue;
       }
+      if (first && ['for', 'select', 'case'].includes(text)) {
+        cmd.words = [];
+        cmd.opens = true;
+        outer.push(start);
+      } else if (first && BLOCK_END.includes(text)) {
+        cmd.closes = true;
+        leave();
+        if (cases && text === 'esac') cases--;
+      }
       cmd.words.push(t.word);
       cmd.subs.push(...t.word.subs);
-      const n = cmd.words.length;
-      if (n >= 3 && text(t.word) === 'in' && text(cmd.words[n - 3]) === 'case' && cmd.words.slice(0, n - 3).every((w) => KEYWORDS.has(text(w)))) {
+      if (first && text === '[[' && i < lastTestEnd) {
+        // Operators inside [[ ]] belong to the test.
+        do {
+          const w = tokens[++i].word;
+          if (!w) continue;
+          cmd.words.push(w);
+          cmd.subs.push(...w.subs);
+        } while (!tokens[i].word || bareText(tokens[i].word) !== ']]');
+      } else if (cmd.opens && text === 'in' && cmd.words.length === 3 && rawText(cmd.words[0]) === 'case') {
         cases++;
-        i = skipPattern(i + 1);
         end(';');
-      } else if (cases && n === 1 && text(t.word) === 'esac') cases--;
+        i = skipPattern(i + 1, ';');
+      }
     } else if (cases && /^;[;&]/.test(t.op)) {
       end(t.op);
-      i = skipPattern(i + 1);
+      cmd = fresh(';');
+      i = skipPattern(i + 1, t.op);
     } else if (REDIRECTS.has(t.op)) {
       const target = tokens[i + 1] && tokens[i + 1].word;
       if (!target) continue;
@@ -569,9 +650,16 @@ function parseCommands(src) {
         cmd.subs.push(...(t.bodySubs ? t.bodySubs.subs : []));
       } else if (t.op === '<<<') cmd.inputs.push({ word: target });
       else cmd.redirects.push({ op: t.op, word: target });
-    } else if (t.op === '(' || t.op === ')') {
+    } else if (t.op === '(') {
+      if (cmd.words.length) end(';');
+      items.push({ group: '(', before: cmd.before });
+      cmd = fresh(';');
+      outer.push(start);
+      start = items.length;
+    } else if (t.op === ')') {
       end(';');
-      items.push({ group: t.op });
+      items.push({ group: ')' });
+      leave();
     } else end(t.op);
   }
   end(';');
@@ -590,17 +678,19 @@ function hasBraces(s) {
 
 /**
  * The words one shell word becomes: a known unquoted value is split at white space, and nothing at all is left of an
- * empty one. dynamic: part of the text is unknown. loose: that part may stand for several words.
+ * empty one. argument: "a=$X" here is not an assignment. dynamic: part of the text is unknown. loose: that part may stand for several words.
  */
-function expandWords(word, st, split = true) {
+function expandWords(word, st, split = true, argument = false) {
   const out = [];
   let cur;
   const begin = () => out.push((cur = { s: '', dynamic: false, loose: false, glob: -1, brace: false, quoted: false }));
   begin();
-  const firstVariable = word.parts.findIndex((p) => p.variable !== undefined);
-  // The value of an assignment is never split.
-  if (firstVariable > 0 && ASSIGNMENT.test(word.parts.slice(0, firstVariable).map((p) => p.text).join(''))) split = false;
+  // The value of an assignment is never split, and "~" is expanded at its start.
+  const assigns = !argument && ASSIGNMENT.test(rawText(word));
+  if (assigns) split = false;
+  const valueAt = assigns ? word.parts.findIndex((p) => p.text === '=') + 1 : 0;
   const add = (text, quoted) => {
+    spend(1 + text.length);
     if (!quoted && cur.glob < 0 && /[*?[]/.test(text)) cur.glob = cur.s.length + text.search(/[*?[]/);
     cur.s += text;
   };
@@ -628,8 +718,8 @@ function expandWords(word, st, split = true) {
     }
     let text = p.text;
     if (!p.quoted) {
-      if (idx === 0 && text === '~') {
-        const next = word.parts[1];
+      if ((idx === 0 || idx === valueAt) && text === '~') {
+        const next = word.parts[idx + 1];
         if (!next || (next.text || '').startsWith('/')) text = os.homedir();
         else cur.dynamic = true;
       }
@@ -647,6 +737,7 @@ const expand = (word, st) => expandWords(word, st, false)[0];
 const plain = (s) => ({ s, dynamic: false, loose: false, glob: -1, brace: false });
 
 function braceExpand(s, depth = 0) {
+  spend(s.length);
   if (depth > 6 || s.length > MAX_BRACE_WORD) deny('brace expansion too large to check');
   for (let i = 0; i < s.length; i++) {
     if (s[i] !== '{') continue;
@@ -708,43 +799,165 @@ function skipOptions(args, valueOpts = []) {
 
 function analyzeScript(src, st, depth) {
   if (depth > MAX_DEPTH) deny('command nesting too deep to check');
-  const items = parseCommands(src);
+  spend(5 * src.length);
+  const { skipped, link, block } = st;
+  Object.assign(st, { skipped: null, block: null, test: null });
   const groups = [];
+  const enter = () => {
+    groups.push(Object.assign({}, st));
+    Object.assign(st, fork(st), { skipped: null, block: null, test: null });
+  };
+  // Pipelines go through groups and blocks: "{ curl x; } | sh" and "curl x | (sh)".
   let pipeline = [];
-  for (const item of items) {
-    if (item.group === '(') {
-      groups.push(Object.assign({}, st));
-      Object.assign(st, fork(st), { fallback: st.fallback });
-      continue;
-    }
+  let feeding = []; // what the enclosing block reads from
+  const seen = [];
+  const scopes = [];
+  const open = (before) => {
+    scopes.push({ feeding, start: seen.length, pipeline });
+    if (isPipe(before)) feeding = pipeline;
+  };
+  const close = () => {
+    const scope = scopes.pop() || { feeding: [], start: 0, pipeline: [] };
+    const inner = seen.slice(scope.start).flat();
+    spend(inner.length);
+    pipeline = [...scope.pipeline, inner];
+    feeding = scope.feeding;
+  };
+  for (const item of parseCommands(src)) {
     if (item.group === ')') {
       Object.assign(st, groups.pop() || {});
+      close();
       continue;
     }
-    const piped = item.before === '|' || item.before === '|&';
-    if (!piped) pipeline = [];
-    if (item.before !== '&&') settle(st, 'chain');
-    const first = item.words.length ? item.words[0].parts.map((p) => p.text || '$').join('') : '';
-    const closes = BLOCK_END.includes(first);
-    if (closes || BRANCH.includes(first) || /^;[;&]/.test(item.before)) settle(st, 'block');
-    if (closes) st.blocks = Math.max(0, st.blocks - 1);
+    if (!isPipe(item.before)) pipeline = feeding;
+    if (item.keyword !== 'then') joinList(st, item.before);
     if ((item.before === ';' || item.before === '\n' || item.before === '||') && st.fallback.length) {
       st.dirs = [...new Set([...st.dirs, ...st.fallback])];
       st.fallback = [];
     }
-    for (const sub of item.subs) analyzeScript(sub, fork(st), depth + 1);
-    // A name with several possible values: every one of them has to be acceptable.
-    const states = choices(item, st);
-    let argv;
-    let inputs;
-    for (const s of states) {
-      argv = item.words.flatMap((w) => expandWords(w, s));
-      for (const r of item.redirects) checkRedirect(r, expand(r.word, s), s);
-      inputs = item.inputs.map((x) => (x.word ? expand(x.word, s).s : x.text));
-      analyzeArgv(argv, s, { depth, inputs, pipeline, item });
+    if (item.background) {
+      open(item.before);
+      enter();
     }
-    if (states.length > 1) merge(st, states, item);
-    pipeline.push({ argv, inputs, subs: item.subs });
+    if (item.group === '(') {
+      open(item.before);
+      enter();
+      continue;
+    }
+    if (item.opens) open(item.before);
+    trackBlock(st, item);
+    if (item.branch) continue;
+    for (const sub of item.subs) analyzeScript(sub, fork(st), depth + 1);
+    if (item.keyword) continue;
+    // Assignments alone on a line take effect from left to right.
+    const words = item.words.length && bareText(item.words[0]) === '!' ? item.words.slice(1) : item.words;
+    const alone = words.length > 1 && words.every((w) => ASSIGNMENT.test(rawText(w)));
+    const steps = alone ? words.map((w, k) => Object.assign({}, item, { words: [w], redirects: k ? [] : item.redirects, inputs: [] })) : [item];
+    for (const step of steps) {
+      // A name with several possible values: every one of them has to be acceptable.
+      const states = choices(step, st);
+      const program = step.words.findIndex((w) => !ASSIGNMENT.test(rawText(w)) && !KEYWORDS.has(rawText(w)));
+      const plainArgs = program >= 0 && !DECLARES.has(rawText(step.words[program]));
+      const runs = states.map((s) => {
+        const argv = step.words.flatMap((w, k) => expandWords(w, s, true, plainArgs && k > program));
+        for (const r of step.redirects) checkRedirect(r, expand(r.word, s), s);
+        const inputs = step.inputs.map((x) => (x.word ? expand(x.word, s).s : x.text));
+        analyzeArgv(argv, s, { depth, inputs, pipeline, item: step });
+        spend(argv.length);
+        const downloaded = argv.some((a) => DOWNLOADERS.has(baseName(a.s))) || step.subs.some(downloads);
+        return { argv, inputs, downloaded };
+      });
+      if (states.length > 1) merge(st, states, step);
+      if (item.closes) close();
+      else {
+        pipeline = [...pipeline, runs];
+        spend(pipeline.length);
+        seen.push(runs);
+      }
+    }
+    st.test = emptyTest(item);
+  }
+  joinList(st, ';');
+  Object.assign(st, { skipped, link, block });
+}
+
+/** For [ -z "$D" ] and [ -n "$D" ]: the name, and whether success means that it is empty. */
+function emptyTest(item) {
+  const words = item.words || [];
+  if (detached(item) || !words.length || !['[', '[[', 'test'].includes(rawText(words[0]))) return null;
+  if (words.length !== (rawText(words[0]) === 'test' ? 3 : 4)) return null;
+  const flag = rawText(words[1]);
+  const parts = words[2].parts.filter((p) => p.text !== '');
+  if ((flag !== '-z' && flag !== '-n') || parts.length !== 1 || !/^[A-Za-z_]/.test(parts[0].variable || '')) return null;
+  return { name: parts[0].variable, empty: flag === '-z' };
+}
+
+/** The variables after a test succeeded or failed. */
+function afterTest(vars, test, success) {
+  const out = copyMap(vars);
+  if (vars.exited) out.exited = true;
+  if (!test) return out;
+  const values = vars.get(test.name) || initial(test.name);
+  out.set(test.name, values.filter((v) => v === null || (v === '') === (test.empty === success)));
+  return out;
+}
+
+/**
+ * "&&" and "||": st.vars is what the next command sees, st.skipped what holds when it does not run. Both are possible
+ * once the list ends. After "||" st.skipped is the successful outcome, which a further operator has to join first.
+ */
+function joinList(st, op) {
+  if (isPipe(op)) return;
+  const { skipped, link, test } = st;
+  Object.assign(st, { skipped: null, link: op, test: null });
+  if (op !== '&&' && op !== '||') {
+    if (skipped) st.vars = unionVars(st.vars, skipped);
+    return;
+  }
+  const also = (vars) => (skipped ? unionVars(vars, skipped) : vars);
+  const passed = afterTest(st.vars, test, true);
+  const failed = afterTest(st.vars, test, false);
+  if (op === '&&') {
+    st.vars = link === '||' ? also(passed) : passed;
+    st.skipped = also(failed);
+  } else {
+    st.vars = also(failed);
+    st.skipped = link === '||' ? also(passed) : passed;
+  }
+}
+
+/** Values after a block: those of any branch, and the earlier ones unless some branch always runs in this shell. */
+function trackBlock(st, item) {
+  const b = st.block;
+  if (item.opens) {
+    const { vars, skipped, link } = st;
+    const first = item.words.length ? rawText(item.words[0]) : '';
+    const loop = ['while', 'until'].includes(item.keyword) || first === 'for' || first === 'select' || !!(b && b.loop);
+    st.block = { up: b, loop, before: vars, entry: vars, out: null, inBranch: !!item.keyword, complete: !!item.always, piped: isPipe(item.before), dirs: st.dirs, skipped, link };
+    Object.assign(st, { vars: copyMap(vars), skipped: null, test: null });
+  } else if (!b) return;
+  else if (item.keyword === 'then') {
+    // After "if a && D=x" the branch runs only when all of the list did.
+    const { skipped, link, test } = st;
+    const passed = afterTest(st.vars, test, true);
+    const failed = afterTest(st.vars, test, false);
+    st.vars = link === '||' && skipped ? unionVars(passed, skipped) : passed;
+    b.entry = skipped ? unionVars(failed, skipped) : failed;
+    Object.assign(st, { skipped: null, link: ';', test: null });
+  } else if (item.branch || item.keyword === 'else' || item.keyword === 'elif') {
+    const { vars } = st;
+    if (b.inBranch) b.out = b.out ? unionVars(b.out, vars) : vars;
+    st.vars = item.before === ';&' || item.before === ';;&' ? unionVars(b.entry, vars) : copyMap(b.entry);
+    b.inBranch = true;
+    b.complete = b.complete || item.isDefault || item.keyword === 'else';
+  } else if (item.closes) {
+    if (b.out) st.vars = unionVars(st.vars, b.out);
+    if (!b.complete) st.vars = unionVars(st.vars, b.entry);
+    if (b.piped || isPipe(item.after)) {
+      st.vars = unionVars(st.vars, b.before);
+      st.dirs = [...new Set([...st.dirs, ...b.dirs])];
+    }
+    Object.assign(st, { block: b.up, skipped: b.skipped, link: b.link });
   }
 }
 
@@ -774,8 +987,7 @@ function choices(item, st) {
 
 function merge(st, states, item) {
   const split = [...namesIn(item)].map((n) => [n, st.vars.get(n)]).filter(([, v]) => v && v.length > 1);
-  const vars = new Map();
-  for (const s of states) for (const [name, values] of s.vars) vars.set(name, union(vars.get(name), values));
+  const vars = states.map((s) => s.vars).reduce(unionVars);
   Object.assign(st, states[states.length - 1], {
     vars,
     dirs: [...new Set(states.flatMap((s) => s.dirs))],
@@ -792,8 +1004,25 @@ function union(a, b) {
   return all.includes(null) || all.length > MAX_CHOICES ? [null] : all;
 }
 
+/** The values of a name the script has not set. */
+const initial = (name) => [process.env[name] === undefined ? '' : process.env[name]];
+
+function copyMap(map) {
+  spend(10 + map.size);
+  return new Map(map);
+}
+
+function unionVars(a, b) {
+  if (a.exited || b.exited) return copyMap(a.exited ? b : a);
+  spend(b.size);
+  const out = copyMap(a);
+  for (const [name, values] of b) if (a.get(name) !== values) out.set(name, union(a.get(name) || initial(name), values));
+  for (const [name, values] of a) if (!b.has(name)) out.set(name, union(values, initial(name)));
+  return out;
+}
+
 function fork(st) {
-  return Object.assign({}, st, { vars: new Map(st.vars), aliases: new Map(st.aliases), maybe: new Map(st.maybe), fallback: [] });
+  return Object.assign({}, st, { vars: copyMap(st.vars), aliases: copyMap(st.aliases), fallback: [] });
 }
 
 function checkRedirect(r, target, st) {
@@ -809,21 +1038,16 @@ function checkRedirect(r, target, st) {
   }
 }
 
-const ASSIGNMENT = /^([A-Za-z_]\w*)(\+?)=([\s\S]*)$/;
-const BLOCK_START = ['if', 'while', 'until', '{'];
-const BLOCK_END = ['fi', 'done', 'esac', '}'];
-const BRANCH = ['else', 'elif'];
-const KEYWORDS = new Set([...BLOCK_START, ...BLOCK_END, ...BRANCH, 'then', 'do', '!', 'coproc', 'function']);
+const ASSIGNMENT = /^([A-Za-z_]\w*)(\[[^\]]*\]\+?|\+?)=([\s\S]*)$/; // NAME=x, NAME+=x, NAME[i]=x
+const DECLARES = new Set(['export', 'declare', 'local', 'readonly', 'typeset']);
+const KEYWORDS = new Set([...BLOCK_END, '!', 'coproc', 'function']);
 
 function analyzeArgv(argv, st, ctx) {
   if (ctx.depth > MAX_DEPTH) deny('command nesting too deep to check');
+  spend(50);
   let i = 0;
-  for (; i < argv.length && KEYWORDS.has(argv[i].s); i++) {
-    const word = argv[i].s;
-    // "function NAME {" and "coproc NAME {": the name is not a program.
-    if (word === 'function' || (word === 'coproc' && argv[i + 2] && argv[i + 2].s === '{')) i++;
-    if (BLOCK_START.includes(word)) st.blocks++;
-  }
+  // The NAME in "function NAME" is not a program.
+  for (; i < argv.length && KEYWORDS.has(argv[i].s); i++) if (argv[i].s === 'function') i++;
   const assigned = [];
   while (i < argv.length && ASSIGNMENT.test(argv[i].s)) assigned.push(argv[i++]);
   if (i >= argv.length) {
@@ -836,24 +1060,30 @@ function analyzeArgv(argv, st, ctx) {
   if (head.glob >= 0 && name !== '[' && name !== '[[') deny('program name is a glob');
   if (head.dynamic && (name.includes('$') || !head.s.includes('/'))) deny('program name cannot be determined');
   record(st, name);
-  const run = (rest, extra) => analyzeArgv(rest, st, Object.assign({}, ctx, { depth: ctx.depth + 1 }, extra));
+  const run = (rest, extra) => analyzeArgv(rest, st, Object.assign({}, ctx, { depth: ctx.depth + 1, wrapped: true }, extra));
   const script = (text, into) => analyzeScript(text, into || fork(st), ctx.depth + 1);
 
   if (DENIED.has(name)) deny(`${name}: ${DENIED.get(name)}`);
   if (/^mkfs(\.|$)/.test(name)) deny('mkfs: formats a device');
 
-  if (name === 'export' || name === 'declare' || name === 'local' || name === 'readonly' || name === 'typeset') {
+  if (DECLARES.has(name)) {
     for (const a of args) if (ASSIGNMENT.test(a.s)) setVar(st, a, ctx.item);
     return;
   }
   if (name === 'cd' || name === 'pushd' || name === 'popd') return changeDir(name, args, st, ctx.item);
-  if (name === 'for' || name === 'case' || name === 'read' || name === 'unset') {
-    if (name === 'for' || name === 'case') st.blocks++;
-    for (const a of args) st.vars.set(a.s, [null]);
-    if (name === 'for' && args[1] && args[1].s === 'in') {
+  if (name === 'case') return;
+  if (name === 'exit') {
+    if (!detached(ctx.item) && !ctx.wrapped) st.vars.exited = true; // nothing after this sees these values
+    return;
+  }
+  if (name === 'for' || name === 'select' || name === 'read' || name === 'unset') {
+    const loop = name === 'for' || name === 'select';
+    const again = loop && args.length && st.block && st.block.up && st.block.up.loop ? st.vars.get(args[0].s) : null;
+    for (const a of loop ? args.slice(0, 1) : args) st.vars.set(a.s, [null]);
+    if (loop && args[1] && args[1].s === 'in') {
       const list = args.slice(2);
       const known = list.length && list.every((a) => !a.dynamic && a.glob < 0 && !a.brace);
-      if (known) st.vars.set(args[0].s, union(list.map((a) => a.s)));
+      if (known) st.vars.set(args[0].s, union(again, list.map((a) => a.s)));
     }
     return;
   }
@@ -881,7 +1111,7 @@ function analyzeArgv(argv, st, ctx) {
   if (name === 'eval') {
     if (ctx.item && ctx.item.subs.some(downloads)) deny('runs downloaded code');
     if (args.some((a) => a.dynamic)) deny('eval of text that cannot be determined');
-    return script(args.map((a) => a.s).join(' '), st);
+    return script(args.map((a) => a.s).join(' '), detached(ctx.item) ? null : st);
   }
 
   switch (name) {
@@ -974,35 +1204,19 @@ function analyzeArgv(argv, st, ctx) {
   }
 }
 
-/** Part of a pipeline or a background job: it runs in a subshell, so the parent shell is unchanged. */
-const detached = (item) => !!item && (/^\|&?$/.test(item.before) || /^(\|&?|&)$/.test(item.after));
+/** Part of a pipeline: it runs in a subshell, so the parent shell is unchanged. */
+const detached = (item) => !!item && (isPipe(item.before) || isPipe(item.after));
 
 /**
- * vars maps a name to its possible values; [null] when it could be anything. An assignment that may not have run
- * ("a && D=x", an if body) holds for the rest of that chain or block; after it the earlier values are possible again.
+ * vars maps a name to its possible values; [null] when it could be anything. In a loop the earlier values stay
+ * possible: "break" and the loop's condition can leave the body at any point.
  */
 function setVar(st, word, item) {
   const m = ASSIGNMENT.exec(word.s);
-  const name = m[1];
   const value = [word.dynamic || m[2] || word.glob >= 0 ? null : m[3]];
-  const old = st.vars.get(name) || (process.env[name] === undefined ? [] : [process.env[name]]);
-  if (detached(item) || (item && item.before === '||')) {
-    st.vars.set(name, union(old, value));
-    return;
-  }
-  st.vars.set(name, value);
-  const scope = item && item.before === '&&' ? 'chain' : st.blocks ? 'block' : null;
-  const pending = st.maybe.get(name);
-  if (scope) st.maybe.set(name, { scope: pending && pending.scope === 'block' ? 'block' : scope, old: union(old, pending && pending.old) });
-  else st.maybe.delete(name);
-}
-
-function settle(st, scope) {
-  for (const [name, was] of st.maybe) {
-    if (was.scope !== scope) continue;
-    st.vars.set(name, union(was.old, st.vars.get(name)));
-    st.maybe.delete(name);
-  }
+  const old = st.vars.get(m[1]);
+  if (detached(item)) st.vars.set(m[1], union(old || initial(m[1]), value));
+  else st.vars.set(m[1], st.block && st.block.loop ? union(old, value) : value);
 }
 
 function downloads(sub) {
@@ -1010,7 +1224,8 @@ function downloads(sub) {
 }
 
 function fedByDownload(ctx) {
-  return ctx.pipeline.some((p) => p.argv.some((a) => DOWNLOADERS.has(baseName(a.s))) || p.subs.some(downloads));
+  spend(20 * ctx.pipeline.length);
+  return ctx.pipeline.some((runs) => runs.some((p) => p.downloaded));
 }
 
 function shell(args, st, ctx, script) {
@@ -1046,20 +1261,25 @@ function shell(args, st, ctx, script) {
 
 /** Text that visibly reaches the end of a pipeline: echo, printf, heredoc or here-string, also through cat and tee. */
 function pipedText(pipeline) {
+  const out = [];
   for (let k = pipeline.length - 1; k >= 0; k--) {
-    const { argv, inputs } = pipeline[k];
-    const name = argv.length ? baseName(argv[0].s) : '';
-    const operands = argv.slice(1).map((a) => a.s);
-    if (name === 'echo' || name === 'printf') return [decodeAnsi(operands.filter((a) => !/^-[neE]+$/.test(a)).join(' '))];
-    const passes = name === 'tee' || (name === 'cat' && (operands.includes('-') || operands.every((a) => a.startsWith('-'))));
-    if (!passes) return [];
-    if (inputs.length) return inputs;
+    let passes = false;
+    for (const { argv, inputs } of pipeline[k]) {
+      const name = argv.length ? baseName(argv[0].s) : '';
+      const operands = argv.slice(1).map((a) => a.s);
+      if (name === 'echo' || name === 'printf') out.push(decodeAnsi(operands.filter((a) => !/^-[neE]+$/.test(a)).join(' ')));
+      else if (name === 'tee' || (name === 'cat' && (operands.includes('-') || operands.every((a) => a.startsWith('-'))))) {
+        if (inputs.length) out.push(...inputs);
+        else passes = true;
+      }
+    }
+    if (!passes) break;
   }
-  return [];
+  return out;
 }
 
 function changeDir(name, args, st, item) {
-  // A cd in a pipeline or background job does not move the parent shell.
+  // A cd in a pipeline does not move the parent shell.
   if (detached(item)) return;
   const rest = args.slice(skipOptions(args));
   const target = rest[0] || plain(os.homedir());
@@ -1097,6 +1317,7 @@ function checkRemoval(word, st, { allowRoot = false } = {}) {
   if (word.dynamic) deny('recursive remove of a target that cannot be determined');
   const targets = word.brace ? braceExpand(word.s) : [word.s];
   for (const t of targets) {
+    if (t === '') continue; // removes nothing
     if (st.unknownDir && !path.isAbsolute(t)) deny('recursive remove from a directory that cannot be determined');
     const globbed = word.glob >= 0 || (word.brace && /[*?[]/.test(t));
     for (const dir of st.dirs) removalFrom(dir, t, globbed, st.cwdReal, allowRoot);
@@ -1156,6 +1377,7 @@ function walkGlob(prefix, steps, isGlob, visit) {
       }
       seen += names.length;
       if (seen > MAX_GLOB_ENTRIES) deny('glob matches too many entries to check');
+      spend(20 * names.length);
       for (const n of names) {
         const full = path.join(dir, n);
         try {
@@ -1221,7 +1443,7 @@ function findCommand(args, st, run) {
 }
 
 function gitCommand(args, st, ctx, run, script) {
-  const aliases = new Map(st.aliases);
+  const aliases = copyMap(st.aliases);
   let i = 0;
   let dirs = st.dirs;
   let unknownDir = st.unknownDir;
@@ -1331,8 +1553,9 @@ function checkCommand(command, cwd, cwdReal, programs) {
     fallback: [],
     vars: new Map(),
     aliases: new Map(),
-    maybe: new Map(),
-    blocks: 0,
+    skipped: null,
+    link: ';',
+    block: null,
     programs,
   };
   if (command.argv) {
@@ -1414,6 +1637,7 @@ function decide({ mode, cwd, sandboxed, params } = {}) {
   let paths = [];
   let allowed = false;
   let reason;
+  work = 0;
   try {
     command = visibleCommand(toolCall);
     paths = collectPaths(toolCall);

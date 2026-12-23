@@ -62,6 +62,8 @@ function plan(opts, env) {
   if (!fs.existsSync(opts.cwd) || !fs.statSync(opts.cwd).isDirectory()) {
     refuse({ class: 'usage', message: '--cwd is not a directory', hint: 'pass an existing absolute folder' });
   }
+  const badRunDir = runs.runDirProblem(opts.runDir, opts.cwd);
+  if (badRunDir) refuse({ class: 'usage', message: badRunDir, hint: 'an earlier run may have put the link there; look at it, then remove it or choose another folder' });
   const bin = lib.findBinary(preset.bin);
   if (!bin) refuse({ class: 'not_installed', message: `agent program not found: ${preset.bin}`, hint: preset.installHint });
 
@@ -90,7 +92,12 @@ function plan(opts, env) {
     argv: wrapped.argv,
     command: [wrapped.file].concat(wrapped.argv),
     warnings: (sandbox.warnings || []).slice(),
-    checkTripwire: opts.dryRun ? null : tripwire.arm({ protectedPaths, watchedJson, gitDirs }),
+    checkTripwire: opts.dryRun ? null : tripwire.arm({
+      // readPaths are only read-only under bwrap; elsewhere the agent may well create them itself.
+      protectedPaths: protectedPaths.concat(sandbox.kind === 'bwrap' ? readPaths || [] : []),
+      watchedJson,
+      gitDirs,
+    }),
   };
 }
 
@@ -166,7 +173,7 @@ async function run(opts, env) {
       expectMode: opts.preset.expectMode({ mode: opts.mode, sandbox: p.sandbox.kind }),
       decidePermission: decideFor({ preset: opts.preset, mode: opts.mode, cwd: p.cwd, kind: p.sandbox.kind }),
       timeoutMs: Math.max(1, deadline - Date.now()),
-      rawLog: record.rawLog,
+      rawLog: record.rawFd,
       probeOnly,
     });
   const evidence = () => (before ? git.compare(before, look()) : null);
@@ -182,6 +189,7 @@ async function run(opts, env) {
     // The same session, so a follow-up keeps its context.
     result = await once(sessionRetried ? null : opts.session);
     result.sessionRetried = result.sessionRetried || sessionRetried;
+    result.promptSent = true; // by the first attempt, even if this one never got that far
     permissions = permissions.concat(result.permissions);
     warnings.push(...result.warnings);
     changes = evidence();
@@ -252,7 +260,7 @@ async function run(opts, env) {
     runs.saveEnd(record, { envelope, text: result.text });
   } catch (err) {
     envelope.textFile = null;
-    if (!fs.existsSync(record.rawLog)) envelope.rawLog = null;
+    if (!runs.isIntact(record) || !fs.existsSync(record.rawLog)) envelope.rawLog = null;
     warnings.push(`the run record could not be saved (${err.code || err.message})${clipped.truncated ? '; the full text is lost' : ''}`);
   }
   runs.prune(record, env);

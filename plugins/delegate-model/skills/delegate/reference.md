@@ -37,7 +37,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/delegate.js" doctor <agent> --cwd /abs/path
 | `--sandbox KIND` | `auto` (default), `native`, `bwrap`, `external`, `off`. |
 | `--pass-env NAME` | Keep one credential variable the wrapper would remove. Repeatable. Names only, never values. |
 | `--extra-args "..."` | Appended to the agent's launch command. Flags that change the sandbox or approvals are refused. |
-| `--run-dir PATH` | Where to keep this run's record. |
+| `--run-dir PATH` | Where to keep this run's record. A symbolic link there, or one leading out of `--cwd`, is refused. |
 | `--dry-run` | Print the launch command, sandbox plan and removed variable names. Starts no agent. |
 
 Run long tasks with `run_in_background: true` on the Bash call.

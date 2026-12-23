@@ -31,6 +31,7 @@ const PLUGIN_VERSION = '2.0.0';
 
 let emitted = false;
 let activeChild = null;
+let activeRunId = null;
 let usageTextFn = () =>
   [
     'Usage: --mode read|write --cwd /abs [options] [-- brief]',
@@ -386,8 +387,35 @@ function forceKillProcessTree(child) {
   }
 }
 
-function setActiveChild(child) {
+function setActiveChild(child, runId) {
   activeChild = child || null;
+  activeRunId = (child && runId) || null;
+}
+
+/**
+ * Kill what still carries this run's mark after leaving the agent's process group. Returns how many there were.
+ * Linux only: elsewhere there is no cheap way to read another process's environment. A nested run adds its own id
+ * to the mark, so the outer run still finds the inner one's agent.
+ */
+function killStrays(runId) {
+  const killed = new Set();
+  if (process.platform !== 'linux' || !runId) return 0;
+  // Again while there are new ones: a process may start another while we look.
+  for (let pass = 0, before = -1; pass < 5 && killed.size > before; pass++) {
+    before = killed.size;
+    for (const pid of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(pid) || killed.has(pid)) continue;
+      try {
+        const mark = fs.readFileSync(`/proc/${pid}/environ`, 'latin1').split('\0').find((v) => v.startsWith('DELEGATE_RUN_ID='));
+        if (!mark || !mark.slice(16).split(':').includes(runId)) continue;
+        process.kill(Number(pid), 'SIGKILL');
+        killed.add(pid);
+      } catch {
+        /* already gone, or not ours */
+      }
+    }
+  }
+  return killed.size;
 }
 
 function getActiveChild() {
@@ -398,6 +426,7 @@ function killActiveChildGroup() {
   if (!activeChild) return;
   killProcessTree(activeChild);
   forceKillProcessTree(activeChild);
+  killStrays(activeRunId);
 }
 
 process.on('SIGTERM', () => {
@@ -413,10 +442,11 @@ process.on('SIGINT', () => {
   process.exit(130);
 });
 
-function appendRaw(rawLogPath, tag, chunk) {
-  if (!rawLogPath) return;
+/** rawLog: a path, or the descriptor a run record keeps open. */
+function appendRaw(rawLog, tag, chunk) {
+  if (!rawLog) return;
   try {
-    fs.appendFileSync(rawLogPath, `[${tag}] ${chunk}`);
+    fs.appendFileSync(rawLog, `[${tag}] ${chunk}`);
   } catch {
     /* ignore */
   }
@@ -527,6 +557,7 @@ module.exports = {
   killProcessTree,
   forceKillProcessTree,
   setActiveChild,
+  killStrays,
   getActiveChild,
   killActiveChildGroup,
   appendRaw,

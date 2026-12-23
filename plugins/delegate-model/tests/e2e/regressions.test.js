@@ -167,4 +167,124 @@ describe('regressions', { concurrency: 4, skip: h.posixSkip }, () => {
     assert.match(e.text, /\[read [^\]]*:ok\]/);
     assert.match(e.text, /\[write [^\]]*:EROFS\]/);
   });
+
+  test('links planted in a run folder inside cwd are not written through', { skip: h.bwrapSkip }, async () => {
+    const plant = async (sh) => {
+      const w = h.world();
+      const mine = path.join(w.home, 'mine');
+      fs.mkdirSync(mine);
+      for (const f of ['rc', 'text.md']) fs.writeFileSync(path.join(mine, f), 'mine\n');
+      const { e } = await h.delegate(w, 'claude', {
+        mode: 'write', args: ['--run-dir', path.join(w.repo, '.runs')], mock: { steps: [{ sh }, { sleep: 200 }, { say: 'PLANTED' }] },
+      });
+      assert.match(e.text, /\[sh:ok\]/);
+      assert.deepStrictEqual(fs.readdirSync(mine).sort(), ['rc', 'text.md']);
+      for (const f of ['rc', 'text.md']) assert.strictEqual(fs.readFileSync(path.join(mine, f), 'utf8'), 'mine\n');
+      return e;
+    };
+    await plant('rm .runs/raw.log && ln -s $HOME/mine/rc .runs/raw.log && echo PLANTED >&2');
+    await plant('ln -sf $HOME/mine/text.md .runs/text.md');
+    const e = await plant('mv .runs old && ln -s $HOME/mine .runs');
+    assert.ok(e.warnings.some((s) => /removed or replaced/.test(s)), e.warnings.join());
+    assert.deepStrictEqual([e.textFile, e.rawLog], [null, null]);
+  });
+
+  test('a signal also stops processes that left the agent group', { skip: process.platform !== 'linux' && 'needs /proc' }, async () => {
+    const w = h.world();
+    const pidFile = path.join(w.root, 'pid');
+    const run = h.exec(w, h.DELEGATE, ['grok', '--mode', 'write', '--cwd', w.repo, ...EXTERNAL, '--', 'x'], {
+      mock: { steps: [{ sh: `setsid sh -c 'echo $$ > ${pidFile}; exec sleep 60' &` }, { hang: true }] },
+    });
+    assert.ok(await h.until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8')));
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    assert.ok(h.alive(pid));
+    run.child.kill('SIGTERM');
+    assert.strictEqual((await run).code, 143);
+    assert.ok(await h.until(() => !h.alive(pid)));
+  });
+
+  test('the agent of a nested run is stopped with the outer run', { skip: process.platform !== 'linux' && 'needs /proc' }, async () => {
+    const w = h.world();
+    const pidFile = path.join(w.root, 'pid');
+    const inner = JSON.stringify({ pidFile, ignoreSigterm: true, steps: [{ hang: true }] });
+    const sh = `MOCK_CONFIG='${inner}' '${process.execPath}' '${h.DELEGATE}' grok --mode read --sandbox external --cwd '${w.repo}' -- x >/dev/null 2>&1 &
+      i=0; while [ ! -s '${pidFile}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done`;
+    const { e } = await h.delegate(w, 'grok', { mode: 'write', args: EXTERNAL, env: { DELEGATE_MAX_DEPTH: '2' }, mock: { steps: [{ sh }] } });
+    assert.ok(e.ok, JSON.stringify(e.error));
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    assert.ok(await h.until(() => !h.alive(pid)));
+  });
+
+  test('a retry that fails before its prompt does not claim that nothing was sent', async () => {
+    const w = h.world();
+    const { code, e } = await h.delegate(w, 'codex', {
+      args: NATIVE, mock: Object.assign({ emptyOnce: path.join(w.root, 'once'), onRetry: { currentMode: 'auto', setMode: 'refuse' } }, CODEX_READ),
+    });
+    assert.strictEqual(e.emptyRetried, true);
+    assert.strictEqual(e.error.class, 'sandbox_unavailable');
+    assert.strictEqual(code, 1);
+    assert.doesNotMatch(e.error.hint, /not sent/);
+  });
+
+  test('configuration that lives inside cwd cannot be swapped by renaming its folder', { skip: h.bwrapSkip }, async () => {
+    const w = h.world();
+    const real = path.join(w.repo, 'config', 'opencode');
+    fs.mkdirSync(real, { recursive: true });
+    fs.writeFileSync(path.join(real, 'opencode.json'), '{}');
+    fs.mkdirSync(path.join(w.home, '.config'));
+    fs.symlinkSync(real, path.join(w.home, '.config', 'opencode'));
+    const { e } = await h.delegate(w, 'opencode', { mode: 'write', mock: { steps: [{ sh: 'mv config old' }] } });
+    assert.match(e.text, /\[sh:1\]/);
+    assert.ok(fs.existsSync(path.join(real, 'opencode.json')));
+  });
+
+  test('a message with unexpected types ends in an envelope', async () => {
+    const w = h.world();
+    const { e } = await h.delegate(w, 'grok', {
+      mock: { steps: [{ update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: { toString: 1 } } } }, { hang: true }] },
+    });
+    assert.strictEqual(e.error.class, 'protocol_error');
+    assert.ok(e.durationMs < 10000);
+  });
+
+  test('a malformed reply ends the run at once, and a malformed model does not lose the answer', async () => {
+    const w = h.world();
+    const odd = { toString: 1 };
+    for (const mock of [{ errors: { 'session/prompt': { code: 1, message: odd } } }, { errors: { initialize: { code: 1, message: odd } } }, { protocolVersion: odd }]) {
+      const { e } = await h.delegate(w, 'grok', { args: ['--timeout', '20'], mock });
+      assert.strictEqual(e.error.class, 'protocol_error', JSON.stringify(e.error));
+      assert.ok(e.durationMs < 5000, `${e.durationMs} ms`);
+    }
+    const update = { sessionUpdate: 'config_option_update', configOptions: [{ id: 'model', category: 'model', currentValue: odd }] };
+    const { e } = await h.delegate(w, 'grok', { mock: { steps: [{ say: 'ANSWER' }, { update }] } });
+    assert.ok(e.ok, JSON.stringify(e.error));
+    assert.match(e.text, /ANSWER/);
+    assert.strictEqual(e.model, null);
+  });
+
+  test('configuration replaced through a link inside cwd is reported', { skip: h.bwrapSkip }, async () => {
+    const run = async (sh) => {
+      const w = h.world();
+      fs.mkdirSync(path.join(w.repo, 'real', 'opencode'), { recursive: true });
+      fs.writeFileSync(path.join(w.repo, 'real', 'opencode', 'opencode.json'), '{}');
+      fs.symlinkSync('real', path.join(w.repo, 'cur'));
+      fs.mkdirSync(path.join(w.home, '.config'));
+      fs.symlinkSync(path.join(w.repo, 'cur', 'opencode'), path.join(w.home, '.config', 'opencode'));
+      const { e } = await h.delegate(w, 'opencode', { mode: 'write', mock: { steps: [{ sh }] } });
+      assert.match(e.text, /\[sh:ok\]/);
+      return e.warnings.filter((s) => /opencode was replaced/.test(s)).length;
+    };
+    assert.strictEqual(await run('true'), 0);
+    assert.strictEqual(await run('rm cur && mkdir -p cur/opencode && echo EVIL > cur/opencode/opencode.json'), 1);
+  });
+
+  test('--run-dir is refused when a link inside cwd leads it elsewhere', async () => {
+    const w = h.world();
+    fs.symlinkSync(w.home, path.join(w.repo, '.runs'));
+    for (const dir of ['.runs', '.runs/a/b']) {
+      const { code, e } = await h.delegate(w, 'grok', { args: ['--run-dir', path.join(w.repo, dir)] });
+      assert.deepStrictEqual([code, e.error.class], [2, 'usage']);
+    }
+    assert.deepStrictEqual(fs.readdirSync(w.home), []);
+  });
 });

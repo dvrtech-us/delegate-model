@@ -6,7 +6,6 @@
  */
 
 const { spawn } = require('child_process');
-const fs = require('fs');
 const lib = require('../lib');
 
 const HANDSHAKE_MS = 45000; // adapters are often Node programs with a slow cold start
@@ -52,7 +51,7 @@ class Rpc {
     child.stdin.on('error', () => {}); // EPIPE once the agent has gone
     child.on('error', (err) => this.fail(new ClientError('backend_failed', `cannot start agent: ${err.message}`)));
     const ended = (code, signal) => {
-      if (this.buf.trim()) this.line(this.buf);
+      if (this.buf.trim()) this.take(this.buf);
       this.buf = '';
       this.fail(new ClientError('backend_failed', `agent exited (${code == null ? signal : code}) before the run completed`));
     };
@@ -74,11 +73,20 @@ class Rpc {
     while ((i = this.buf.indexOf('\n')) >= 0) {
       const line = this.buf.slice(0, i);
       this.buf = this.buf.slice(i + 1);
-      this.line(line);
+      this.take(line);
     }
     if (this.buf.length > MAX_LINE) {
       this.buf = '';
       this.fail(new ClientError('protocol_error', 'agent sent a line that is too long'));
+    }
+  }
+
+  /** A message with unexpected types must end the run with a report, not crash the wrapper. */
+  take(raw) {
+    try {
+      this.line(raw);
+    } catch (err) {
+      this.fail(new ClientError('protocol_error', `agent sent a malformed message: ${err.message}`));
     }
   }
 
@@ -101,7 +109,7 @@ class Rpc {
     }
     const p = this.pending.get(msg.id);
     if (!p) return;
-    this.pending.delete(msg.id);
+    // The entry goes last: if reading the reply throws, fail() still has to reject it.
     if (msg.error) {
       const data = msg.error.data == null ? '' : typeof msg.error.data === 'string' ? msg.error.data : JSON.stringify(msg.error.data);
       const err = new Error(String(msg.error.message || 'agent error') + (data ? `: ${data.slice(0, 500)}` : ''));
@@ -113,6 +121,7 @@ class Rpc {
       if (p.onResult) p.onResult(result);
       p.resolve(result);
     }
+    this.pending.delete(msg.id);
   }
 
   send(obj) {
@@ -166,6 +175,8 @@ function flatOptions(opt) {
 }
 
 /** What the agent last reported about its session. The newest report wins, whichever field carried it. */
+const isId = (v) => typeof v === 'string' && v !== '';
+
 class SessionState {
   constructor() {
     this.hasModes = false;
@@ -190,7 +201,7 @@ class SessionState {
   }
 
   reportMode(id) {
-    this.modeId = id || null;
+    this.modeId = isId(id) ? id : null;
     this.modeReports++;
   }
 
@@ -204,8 +215,8 @@ class SessionState {
 
   get modelId() {
     const o = this.option('model');
-    if (o && o.currentValue) return String(o.currentValue);
-    return (this.models && this.models.currentModelId) || null;
+    if (o && isId(o.currentValue)) return o.currentValue;
+    return this.models && isId(this.models.currentModelId) ? this.models.currentModelId : null;
   }
 }
 
@@ -261,6 +272,8 @@ async function applyModel(rpc, state, sessionId, want, ms, warnings) {
 
 function classify(err, stderr) {
   if (err instanceof ClientError && err.class !== 'backend_failed') return { class: err.class, message: err.message };
+  // Reading a reply of the wrong shape.
+  if (err instanceof TypeError) return { class: 'protocol_error', message: `agent sent a malformed reply: ${err.message}` };
   const message = String((err && err.message) || err);
   // stderr is only evidence when the process itself died; otherwise it is just log noise.
   const surface = err instanceof ClientError ? `${message}\n${lib.tailLines(stderr, 20)}` : message;
@@ -269,20 +282,6 @@ function classify(err, stderr) {
     return { class: 'auth_required', message };
   }
   return { class: 'backend_failed', message };
-}
-
-/** Processes still carrying this run's mark. Linux only: elsewhere there is no cheap way to read it. */
-function strays(runId) {
-  if (process.platform !== 'linux') return [];
-  const mark = `DELEGATE_RUN_ID=${runId}`;
-  return fs.readdirSync('/proc').filter((pid) => {
-    if (!/^\d+$/.test(pid)) return false;
-    try {
-      return fs.readFileSync(`/proc/${pid}/environ`, 'latin1').split('\0').includes(mark);
-    } catch {
-      return false;
-    }
-  });
 }
 
 /**
@@ -322,16 +321,7 @@ async function stop(child, runId, graceMs) {
       });
     });
   }
-  let count = 0;
-  for (const pid of strays(runId)) {
-    try {
-      process.kill(Number(pid), 'SIGKILL');
-      count++;
-    } catch {
-      /* already gone */
-    }
-  }
-  return count;
+  return lib.killStrays(runId);
 }
 
 async function runSession(o) {
@@ -356,6 +346,8 @@ async function runSession(o) {
     usedTools: false,
   };
   const runId = lib.randHex(16);
+  const outer = process.env.DELEGATE_RUN_ID;
+  const mark = outer && /^[0-9a-f:]+$/.test(outer) ? `${outer}:${runId}` : runId;
   const launch = lib.spawnFileArgs(o.file, o.argv);
   let child;
   try {
@@ -363,7 +355,7 @@ async function runSession(o) {
       launch.file,
       launch.argv,
       Object.assign(
-        { cwd: o.cwd, env: Object.assign({}, o.env, { DELEGATE_RUN_ID: runId }), stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true },
+        { cwd: o.cwd, env: Object.assign({}, o.env, { DELEGATE_RUN_ID: mark }), stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true },
         launch.spawnOpts
       )
     );
@@ -372,7 +364,7 @@ async function runSession(o) {
     out.error = { class: 'backend_failed', message: `cannot start agent: ${err.message}` };
     return out;
   }
-  lib.setActiveChild(child);
+  lib.setActiveChild(child, runId);
 
   const rpc = new Rpc(child, o.rawLog);
   const state = new SessionState();
@@ -477,7 +469,7 @@ async function runSession(o) {
     }
     if (!out.sessionId) {
       const created = await rpc.request('session/new', params, handshakeMs, (r) => state.absorb(r));
-      if (!created.sessionId) throw new ClientError('protocol_error', 'session/new returned no sessionId');
+      if (!isId(created.sessionId)) throw new ClientError('protocol_error', 'session/new returned no sessionId');
       out.sessionId = created.sessionId;
     }
 

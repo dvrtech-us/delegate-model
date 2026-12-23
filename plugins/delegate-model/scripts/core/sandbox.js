@@ -297,6 +297,7 @@ function bwrapArgs({ plan, bin, cwd, mode, statePaths, protectedPaths, readPaths
     const real = realOrNull(p);
     if (!real) continue;
     states.push(path.resolve(p), real);
+    pinParents(ops, real);
     addOp(ops, real, 'ro');
   }
   // Settings, hooks and rules the agent would load outside the sandbox next time.

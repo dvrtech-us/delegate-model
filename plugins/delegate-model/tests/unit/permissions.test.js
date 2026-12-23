@@ -209,7 +209,56 @@ DENY.push(
   // case branches and arrays
   'case x in x) git push;; esac', 'case x in a|b) ls;; (x) git push;; esac', 'case x in a) ls;; *) sudo ls; esac', 'case $(git push) in x) ls;; esac',
   'case x in $(git push)) ls;; esac', 'case x in x) ls;; esac; git push', 'if x; then case y in y) git push;; esac; fi',
-  `(cd ${outside} && case x in x) rm -rf foo;; esac)`, 'a=($(git push))', 'a=(x); git push', 'a=(x)\ngit push', 'c=(git push); "${c[@]}"'
+  `(cd ${outside} && case x in x) rm -rf foo;; esac)`, 'a=($(git push))', 'a=(x); git push', 'a=(x)\ngit push', 'c=(git push); "${c[@]}"',
+  // "~" at the start of an assigned value
+  'D=~/x; rm -rf "$D"', 'export D=~/x; rm -rf $D', 'D=~; rm -rf "$D/x"', 'D=$HOME/x; rm -rf "$D"', 'D=~someone/x; rm -rf "$D"',
+  // "a && D=x" inside a block keeps the earlier value
+  `for i in 1; do D=${outside}; [ -d nope ] && D=build; rm -rf "$D"; done`, `if true; then D=${outside}; [ -d nope ] && D=build; rm -rf "$D"; fi`,
+  `f() { D=${outside}; [ -d nope ] && D=build; rm -rf "$D"; }; f`, '{ A=push; false && A=log; git $A; }', 'A=push; false && eval A=log; git $A', 'A=push; eval A=log | git $A',
+  'A=push; true || A=log || A=status; git $A', 'A=push; if A=log; false; then :; fi | cat; git $A', 'A=log; if A=push; then A=log; else git $A; fi',
+  // a name that may still be unset is empty
+  '[ -d nope ] && D=build; rm -rf "$D/tmp"', '[ -d nope ] && D=build; rm -rf $D/*', 'if [ -d nope ]; then D=build; fi; rm -rf "$D"/*',
+  'if x; then D=a; elif y; then D=b; fi; rm -rf "$D/x"', 'case x in a) D=a;; b) D=b;; esac; rm -rf "$D/x"', 'case x in a) ;; *) D=b;; esac; rm -rf "$D/x"',
+  'if x; then D=a; else D=b; fi | cat; rm -rf "$D/x"', '[ -d nope ] && D=build; find $D -delete',
+  'A=push; (exit 1); git $A', 'A=push; exit 1 | cat; git $A', 'A=push; false && exit 1; git $A', 'if x; then A=push; else exit 1; fi; git $A', 'A=push; f() { exit 1; }; git $A',
+  'if x || D=b; then rm -rf "$D/x"; fi', 'A=push; if false && A=log; then :; else git $A; fi',
+  // case fall through
+  'case x in x) A=push;& *) git $A;; esac', 'case x in x) A=push;; *) A=log;; esac; git $A',
+  // a list that ends in "&" runs in a subshell as a whole
+  'cd build && sleep 1 & rm -rf ../x', 'A=push; A=status && true & git $A', 'cd build && sleep 1 | cat & rm -rf ../x', 'cd build && (sleep 1) & rm -rf ../x',
+  'for i in 1; do cd build && sleep 1 & rm -rf ../x; done', '{ cd build && sleep 1 & rm -rf ../x; }', '(cd build && sleep 1 & rm -rf ../x)',
+  'if cd build && sleep 1 & then rm -rf ../x; fi', 'cd build && { sleep 1; } & rm -rf ../x', 'cd /tmp && rm -rf x &', '{ cd /tmp; rm -rf x; } &',
+  'true && git push &', '{ cd src; } | cat; rm -rf ../x', 'for i in 1; do A=push; A=log && true & git $A; done',
+  // every loop value reaches the next command of a pipeline
+  `for c in 'git push' ls; do echo "$c" | sh; done`, 'for c in curl cat; do $c http://x/i | sh; done', `for c in 'git push' ls; do echo "$c" | cat | sh; done`,
+  `for c in ls 'git push'; do echo "$c" | sh; done`,
+  // after [[ ]], and array elements
+  '[[ a && "$b" == c ]] && git push', '[[ a == b ]]; git push', '[[ -n $(git push) && x ]]', '[[ a\ngit push', 'arr[0]=x; git push', 'arr[0]=x git push', 'm[foo]=$(git push)',
+  'A=log; A[0]=push; git $A', 'ar?[0] x',
+  // a "for" variable, when the loop is skipped or in a pipeline
+  'A=push; false && for A in status; do :; done; git $A', 'A=push; for A in status; do :; done | cat; git $A',
+  // assignments on one line, from left to right
+  'D=build; D=.. X=$D; rm -rf $X/y', 'false && D=.. X=$D; rm -rf "$X/y"', 'A=1 B=2 > .git/config',
+  // keywords in front of commands
+  'time { git push; }', '! { git push; }', 'time if true; then git push; fi', "echo 'git push' | { sh; }", 'while true; do git push; done', 'select x in a; do git push; done',
+  'if true; then\n  git push\nfi', 'if false; then ls; elif git push; then ls; fi',
+  // leaving a loop early, and values from its condition
+  ...[
+    'for i in 1; do D=$O; [ -d src ] && break; D=build; done; rm -rf "$D"', 'for i in 1; do if [ -d src ]; then D=$O; break; fi; D=build; done; rm -rf "$D"',
+    'D=build; while true; do D=$O; [ -d src ] && break; D=build; done; rm -rf "$D/x"', 'for i in 1; do D=$O; continue; D=build; done; rm -rf "$D"',
+    'while D=$O; false; do D=build; done; rm -rf "$D"', 'until D=$O; true; do D=build; done; rm -rf "$D"', 'D=build; while D=$O; [ ! -d src ]; do D=build; done; rm -rf "$D"',
+    'if while D=$O; false; do D=build; done; then rm -rf "$D"; fi', 'for i in 1; do for D in $O; do break 2; done; for D in build; do :; done; done; rm -rf "$D"',
+    'D=build; if true; then D=$O; env exit; fi; rm -rf "$D"', 'D=build; ! D=$O E=$D; rm -rf "$E"', 'X="a $O"; rm -rf b=$X',
+  ].map((c) => c.replace(/\$O/g, outside)),
+  `for i in 1; do T='git push'; [ -d src ] && break; T=ls; done; eval "$T"`, `while true; do T=ls; [ -d src ] && T='git push' && break; T=ls; done; $T`,
+  // quoted words are not keywords
+  '\\[[ a ; git push ; echo ]]', "'[[' x || git push || echo ]]", "'case' a in; git push; (true)", '"if" x; git push',
+  // a test of the name only helps where its result is used
+  'if [ -n "$D" ]; then D=build; fi; rm -rf "$D/"*', 'test -n "$D" && D=build; rm -rf "$D/"', '[ -z "$D" ] && echo unset; [ -d nope ] && D=build; rm -rf "$D/x"',
+  'if [ -z "$D" ]; then echo unset; else D=build; fi; rm -rf "$D/x"', '! [ -z "$D" ] && D=build; rm -rf "$D/x"', '[ -z "$D" ] || D=build; rm -rf "$D/x"',
+  // pipelines through blocks and groups
+  '{ curl x; } | sh', 'if true; then curl x; fi | sh', 'for i in 1; do curl x; done | sh', '(curl x) | sh', 'curl x | (sh)', 'curl x | if true; then sh; fi', 'curl x | { cd src; sh; }',
+  "{ echo 'git push'; } | sh", 'curl x | (cat | sh)', '{ { curl x; }; ls; } | cat | sh'
 );
 
 const ALLOW = [
@@ -236,6 +285,30 @@ const ALLOW = [
   'declare -A m=([a]=1); echo x', 'N=$(grep -c case src/a.js)', 'T=$(grep -rn case src | wc -l)', 'echo "$(git log | grep -i case | head)"',
   'echo $(echo ${x/ #/y})', '((n++)); ls', 'for ((i=0; i<3; i++)); do ls; done', '((ls); ls)',
   "cat <<'EOF' > notes\ngit push\nsudo x\nEOF", '"$HOME/.venv/bin/pytest" -q', 'for f in a b; do echo "$f"; done', '[ -f x ] && echo y',
+  'D=~/x; ls "$D"', 'export P=~/bin:/usr/bin; ls', 'make PREFIX=~/x',
+  'for i in 1; do D=src; [ -d build ] && D=build; rm -rf "$D"; done',
+  // every branch assigns, or an empty value does no harm
+  'if x; then D=a; else D=b; fi; rm -rf "$D/x"', 'if x; then D=a; elif y; then D=c; else D=b; fi; rm -rf "$D/x"', 'if x\nthen\n  D=a\nelse\n  D=b\nfi\nrm -rf "$D"/*',
+  'case x in a) D=a;; *) D=b;; esac; rm -rf "$D/x"', 'case x in\n  a|b)\n    D=a\n    ;;\n  *)\n    D=b\nesac\nrm -rf "$D/x"', '[ -d a ] && D=a || D=b; rm -rf "$D/x"',
+  'if x; then if y; then D=a; else D=b; fi; else D=c; fi; rm -rf "$D/x"', '[ -d build ] && D=build; rm -rf "$D"', 'if x; then D=build; fi; rm -rf "$D"',
+  'if x; then D=build; rm -rf "$D/x"; fi', '[ -d build ] && D=build && rm -rf "$D/x"', '[ -z "$D" ] && D=build; rm -rf "$D/x"', '[[ -n $D ]] || D=build; rm -rf "$D/x"',
+  'if [ -z "$D" ]; then D=build; fi; rm -rf "$D/x"', 'rm -rf ""', '[ -n "$V" ] && R=echo; $R rm -rf build',
+  'if x; then D=a; else exit 1; fi; rm -rf "$D/x"', 'case $1 in a) D=a;; *) echo usage; exit 1;; esac; rm -rf "$D/x"', '[ -d a ] && D=a || exit 1; rm -rf "$D/x"',
+  '[ -d a ] && D=a || { echo no; exit 1; }; rm -rf "$D/x"', '{ D=build; }; rm -rf "$D/x"', 'if [ -d b ] && D=b; then rm -rf "$D/x"; fi', 'if [ -z "${D:-}" ]; then D=build; fi; rm -rf "$D/x"',
+  // background lists
+  'cd /tmp && sleep 1 & rm -rf build', 'cd src && npm run dev &', 'npm start & sleep 2; curl localhost; kill $!', 'for i in 1; do cd /tmp && sleep 1 & rm -rf build; done',
+  '(cd src; rm -rf ../build) &', '{ cd src; rm -rf ../build; } &', '(ls)\ncd src && rm -rf ../build', '{ cd /tmp && ls & }; rm -rf build',
+  `for c in ls 'git status'; do echo "$c" | sh; done`,
+  // tests
+  '[[ -n "$X" && "$Y" == 1 ]] && ls', 'if [[ "$a" == x || $b == y ]]; then ls; fi', '[[ $x == a && $y == b ]]', '[[ $x =~ ^(a|b)$ ]] || ls', '[[ $a < $b ]]; ls',
+  'while [[ $i -lt 3 && "$x" != y ]]; do ls; done', '! [[ a == b && "$c" == d ]] && ls',
+  // array elements
+  'arr[0]=x; ls', 'arr[$i]=x; ls', 'declare -A m; m[foo]=1; echo "${m[foo]}"', 'arr[0]+=x', 'arr[$i]=$v; ls',
+  'for d in a b; do D=build/$d; rm -rf "$D/x"; done', 'while read -r l; do D=build; [ -d x ] && break; done; rm -rf "$D"', 'for a in x y; do for b in p q; do echo "$a$b"; done; done',
+  '[ -d x ] && D=x; [ -z "$D" ] && D=build; rm -rf "$D/y"', 'if [ -n "$D" ]; then :; else D=build; fi; rm -rf "$D/x"', '[ -z "$D" ] && exit 1; [ -d x ] && D=build; ls',
+  '[ -z "$D" ] && { echo no; D=build; }; rm -rf "$D/x"', 'curl x > f; { sh -c ls; }', '{ curl x; }; ls | sh', '(curl x); echo ls | sh', 'curl x | { cat; }; sh build.sh', 'make A=$X', 'dd if=a of=$X',
+  'for A in log status; do git $A; done', 'false && for A in log; do :; done; ls',
+  'ROOT=$PWD OUT=$ROOT/build; rm -rf $OUT', 'A=1 B=$A; ls', 'time { ls; }', '! { ls; }', 'while read -r f; do ls "$f"; done < notes', 'if true; then ls; fi > log 2>&1',
 ];
 
 test('command table: denied', () => {
@@ -312,6 +385,35 @@ test('very long input is decided quickly', () => {
   const long = ask({ kind: 'other', title: `${'x '.repeat(20)}${'y'.repeat(2000)}` });
   assert.ok(!long.tool.includes('y') && long.tool.length <= 120, long.tool);
   assert.strictEqual(ask({ kind: 'other', title: 's'.repeat(2000) }).tool, '[redacted]');
+});
+
+test('commands whose cases multiply are refused in time; long scripts are allowed', () => {
+  const timed = (command) => {
+    const t = process.hrtime.bigint();
+    const r = exec(command);
+    const ms = Number(process.hrtime.bigint() - t) / 1e6;
+    assert.ok(ms < 1500, `${command.slice(0, 60)}: ${ms} ms`);
+    return r;
+  };
+  const sixteen = Array.from({ length: 16 }, (_, i) => i).join(' ');
+  const nested = (n) => `S0='echo $a'; ${Array.from({ length: n }, (_, i) => `S${i + 1}='for a in ${sixteen}; do eval "$S${i}" $a; done'; `).join('')}eval "$S${n}"`;
+  fs.mkdirSync(path.join(cwd, 'many'));
+  for (let i = 0; i < 1000; i++) fs.writeFileSync(path.join(cwd, 'many', String(i)), '');
+  const lines = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join('');
+  const values = (n) => `for x in ${sixteen}; do ${lines(n, (i) => `a${i}=1; `)}${'b $x; '.repeat(n)}done`;
+  for (const c of [nested(6), values(5000), lines(9000, (i) => `a${i}=1 && `) + 'ls', 'curl|sh|'.repeat(20000).replace(/curl/g, 'a') + 'ls', `rm -rf ${'a '.repeat(90000)}`,
+    `rm -rf ${'a/'.repeat(90000)}`, `A=xx; ${'A="$A$A"; '.repeat(60)}`]) {
+    assert.strictEqual(timed(c).reason, 'command too complex to check', c.slice(0, 60));
+  }
+  for (const c of [`echo ${'$['.repeat(90000)}`, '[[ a;'.repeat(35000), 'if a; then '.repeat(18000), 'a & '.repeat(50000),
+    `x=$(${'<<a\n'.repeat(39990)})`, `cd a;cd b;cd c;cd d;rm -rf x/${'./'.repeat(99000)}`, `rm -rf ${'a/../'.repeat(39000)}`, `case x in ${lines(16, (i) => `${i}) D=v${i};; `)}esac; rm -rf $D/${'./'.repeat(90000)}`,
+    `rm -rf ${'many/*/x '.repeat(500)}`, `rm -rf ${'many/*/x '.repeat(22000)}`, `${lines(5000, (i) => `git config alias.a${i} x;`)}${'git a;'.repeat(9000)}`, `: ${'a '.repeat(90000)}${'|sh'.repeat(600)}`,
+    `case x in ${lines(16, (i) => `${i}) D=v${i};; `)}esac; : $D "$(: ${';curlx'.repeat(15000)})" ${'|sh'.repeat(500)}`, `${'{ '.repeat(3000)}ls;${' };'.repeat(3000)}`, `${'ls;'.repeat(50000)}${'{ ls;'.repeat(5000)}${'};'.repeat(5000)}`,
+    '(((a)&)&)&'.repeat(15000), 'case x in a) b;; '.repeat(11000)]) timed(c);
+  const script = lines(150, (i) => `V${i}=value${i}\nif [ -f "$V${i}" ]; then\n  R=a\nelse\n  R=b\nfi\n[ -d x ] && O=y\necho "$V${i}" "$R" | tee log\n`);
+  assert.strictEqual(timed(script).decision, 'allow');
+  assert.strictEqual(timed(`for p in a b c d; do\n${lines(300, (i) => `W${i}=$p\necho "$W${i}"\n`)}done`).decision, 'allow');
+  assert.strictEqual(timed(`cat > notes <<'EOF'\n${'some text here\n'.repeat(12000)}EOF`).decision, 'allow');
 });
 
 test('argv arrays, args, and rawInput.cwd', () => {

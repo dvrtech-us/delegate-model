@@ -21,12 +21,46 @@ function writePrivate(file, content) {
   fs.writeFileSync(file, content, { mode: 0o600, flag: 'wx' });
 }
 
+function folderId(dir) {
+  const st = fs.statSync(dir, { bigint: true });
+  return `${st.dev}:${st.ino}`;
+}
+
+function isIntact(run) {
+  try {
+    return folderId(run.dir) === run.id;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A link in place of --run-dir, or on the way to it inside cwd, may have been left by an earlier run to make this
+ * one write somewhere else. Returns what is wrong, or null.
+ */
+function runDirProblem(runDir, cwd) {
+  if (!runDir) return null;
+  const dir = path.resolve(runDir);
+  const st = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (st && st.isSymbolicLink()) return '--run-dir is a symbolic link';
+  let existing = dir;
+  while (!fs.existsSync(existing) && path.dirname(existing) !== existing) existing = path.dirname(existing);
+  const inside = (p, root) => p === root || p.startsWith(root + path.sep);
+  const real = fs.realpathSync(cwd);
+  const claimed = inside(dir, path.resolve(cwd)) || inside(dir, real);
+  return claimed && !inside(fs.realpathSync(existing), real) ? '--run-dir leads out of --cwd through a symbolic link' : null;
+}
+
 function createRun({ name, runDir, env }) {
   const dir = runDir ? path.resolve(runDir) : path.join(runsRoot(env), `${lib.nowStamp()}-${name}-${lib.randHex(3)}`);
   // An existing --run-dir keeps the caller's own permissions; the files are private either way.
   if (!fs.existsSync(dir)) lib.mkdir0700(dir);
   const run = { dir, rawLog: path.join(dir, 'raw.log'), textFile: path.join(dir, 'text.md'), isDefault: !runDir };
-  writePrivate(run.rawLog, '');
+  fs.rmSync(run.rawLog, { force: true });
+  // Kept open, and the folder remembered: an agent that can write here could put links in their place, and this
+  // process writes outside the sandbox.
+  run.rawFd = fs.openSync(run.rawLog, 'ax', 0o600);
+  run.id = folderId(dir);
   return run;
 }
 
@@ -36,6 +70,7 @@ function saveStart(run, { argv, brief }) {
 }
 
 function saveEnd(run, { envelope, text }) {
+  if (!isIntact(run)) throw new Error('its folder was removed or replaced during the run');
   writePrivate(run.textFile, text || '');
   writePrivate(path.join(run.dir, 'envelope.json'), JSON.stringify(envelope, null, 2) + '\n');
 }
@@ -68,4 +103,4 @@ function prune(run, env) {
   }
 }
 
-module.exports = { createRun, saveStart, saveEnd, prune, NAME_RE };
+module.exports = { createRun, runDirProblem, isIntact, saveStart, saveEnd, prune, NAME_RE };

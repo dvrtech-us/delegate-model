@@ -23,6 +23,7 @@
 | `--agent` with a preset, or `custom` without it | `usage`, exit 2 |
 | `--brief-file` with a command-line brief | `usage`, exit 2 |
 | forbidden `--extra-args` | `usage`, exit 2 |
+| `--run-dir` that is a symbolic link, or leaves `--cwd` through one | `usage`, exit 2 |
 | `--worktree` with `DELEGATE_NO_WORKTREE=1`, with `doctor`, or outside Git (real runs) | `usage`, exit 2 |
 | agent program not found | `not_installed`, exit 2 |
 | sandbox not available, or expected session mode cannot be set | `sandbox_unavailable`, exit 2 |

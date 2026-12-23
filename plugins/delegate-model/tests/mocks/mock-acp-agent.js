@@ -11,6 +11,7 @@
  *   errors {method: {code,message}}, silent [method], afterNew [update], history [update],
  *   modelSetsMode (mode id), saveOnEnd (file written 200 ms after stdin closes),
  *   stderr, noise, onCancel ('stop'|'ignore'), stopReason, usage, ignoreSigterm, pidFile, emptyOnce, steps [step].
+ *   onRetry (settings that replace these once the emptyOnce file exists).
  * Any step takes repeat (a count).
  * Steps run on session/prompt; what they observe is added to the answer text in [brackets], unless the step is quiet.
  */
@@ -22,6 +23,8 @@ const { spawn, execFileSync } = require('child_process');
 
 const at = process.argv.indexOf('--mock-config');
 const cfg = JSON.parse((at >= 0 ? process.argv[at + 1] : process.env.MOCK_CONFIG) || '{}');
+
+if (cfg.onRetry && fs.existsSync(cfg.emptyOnce)) Object.assign(cfg, cfg.onRetry);
 
 const attempt = (fn) => {
   try {
@@ -136,6 +139,9 @@ async function step(s) {
     say(`[read ${s.read}:${attempt(() => fs.readFileSync(expand(s.read)))}]`);
   } else if (s.git) {
     say(`[git ${s.git[0]}:${attempt(() => execFileSync('git', s.git, { stdio: 'ignore' }))}]`);
+  } else if (s.sh) {
+    // Its standard error is the agent's own.
+    say(`[sh:${attempt(() => execFileSync('sh', ['-c', expand(s.sh)], { stdio: ['ignore', 'ignore', 'inherit'] }))}]`);
   } else if (s.envNames) {
     say(`[env ${s.envNames.filter((n) => process.env[n] !== undefined).join(',')}]`);
   } else if (s.envValue) say(`[${s.envValue}=${process.env[s.envValue]}]`);

@@ -146,6 +146,12 @@ These refine the contract above. Where they differ, this section wins.
 - **`~/.claude.json` stays writable**, since Claude keeps state in it. Changes to servers, approvals or trust are reported (`watchedJson`).
 - **Leftover processes**: stdin is closed first so the agent can save its session, then its process group is stopped. On Linux,
   processes that left the group are found by a mark in their environment and stopped too.
+  This also happens when the wrapper is stopped by a signal. A nested run adds its id to the outer run's mark.
+- **The run folder is not trusted after the start.** It may be writable for the agent (`--run-dir` inside `cwd`, or under `/tmp`), so
+  the raw log is written through one descriptor opened before the agent starts, and nothing more is saved if the folder was replaced.
+  A `--run-dir` that is a symbolic link, or that leaves `cwd` through one, is a usage error.
+- **Configuration reached through a link inside a writable folder** cannot be pinned. Replacing it is reported, not prevented.
+- **A malformed message** ends the run with `protocol_error` and a full envelope.
 - **Evidence helpers:** `snapshot(cwd, {ignore})` leaves out the wrapper's own log, `statusText(cwd)` gives `gitStatus`, and
   `changes.partial` says why evidence is incomplete. `.git/info` counts as Git config and is protected like it.
 - **`custom` borrows** a known program's state folders, keys and environment, never its native sandbox.
@@ -162,5 +168,7 @@ These refine the contract above. Where they differ, this section wins.
 - Repository filters are never run, so files with one (such as LFS) can appear as already modified in `gitStatus` and `preexisting`.
   `gitStatus` leaves out submodules that are only dirty inside. `changes.files` is right in both cases.
 - Outside bwrap, and not on Linux, a detached background process can outlive the run.
+- An agent that can write to the run folder can alter `raw.log` there. The envelope on stdout is not affected.
+- A process that clears its own environment is not found by the search for leftovers.
 - Notes an agent keeps for itself (for example memory files) are writable and may influence its later runs.
 - No preset is marked `tested` until a real prompt has completed through it.
