@@ -370,6 +370,8 @@ async function runSession(o) {
   const state = new SessionState();
   const handshakeMs = Math.min(HANDSHAKE_MS, o.timeoutMs);
   const text = [];
+  let messageId = null;
+  let toolSince = false;
   let collecting = false;
   let cancelled = false;
   let graceTimer = null;
@@ -404,10 +406,18 @@ async function runSession(o) {
       abort = new ClientError('sandbox_unavailable', `agent left session mode ${o.expectMode} for ${state.modeId} during the run`);
       cancel(abort);
     }
+    if (u.sessionUpdate === 'tool_call') toolSince = true;
     if (u.sessionUpdate === 'agent_message_chunk') {
       const c = u.content;
-      if (typeof c === 'string') text.push(c);
-      else if (c && c.type === 'text' && c.text != null) text.push(String(c.text));
+      const piece = typeof c === 'string' ? c : c && c.type === 'text' && c.text != null ? String(c.text) : '';
+      if (piece) {
+        // A remark before a tool call and the answer after it are separate messages. Not every agent sends ids.
+        const next = u.messageId && messageId ? u.messageId !== messageId : toolSince;
+        if (next && text.length) text.push('\n\n');
+        text.push(piece);
+        messageId = u.messageId || null;
+        toolSince = false;
+      }
     }
     if (u.sessionUpdate === 'usage_update') {
       out.usage = Object.assign({}, out.usage, { used: u.used, size: u.size });

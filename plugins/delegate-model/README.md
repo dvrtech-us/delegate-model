@@ -4,7 +4,7 @@ Version 2.0.0. A plugin that lets a host agent hand a scoped task to another age
 
 Every agent is driven over ACP (Agent Client Protocol v1, JSON-RPC on stdio). The wrapper starts it inside a sandbox, answers its approval requests, and compares the Git checkout before and after, so the result reports what was observed and does not rely on what the agent says.
 
-**Status:** no agent has yet completed a real prompt through 2.0. Every preset is marked `untested`.
+**Status:** Codex and Claude have each completed one read-only prompt through 2.0 on Linux. Write mode is not proven with a real agent, so every preset is still marked `untested`.
 
 ## Requirements
 
@@ -72,7 +72,7 @@ Exit codes: 0 ok; 1 the run failed; 2 bad usage, agent not installed, sandbox un
 
 ## Known limits
 
-- No agent has completed a real prompt through this version.
+- No agent has completed a write run through this version. Only Codex and Claude have completed a read run, on Linux.
 - Command checks on approval requests are best effort. They cannot see what a script, `python -c`, a Makefile or a Git alias will do. An agent that never asks is not checked at all.
 - The network is shared, so remote services, local services and abstract sockets stay reachable. That includes anything the agent's own tools or MCP servers can do over the network.
 - The sandbox hides a list of known credential locations, not everything private. Other files you can read, the agent can read, including its own sign-in files.

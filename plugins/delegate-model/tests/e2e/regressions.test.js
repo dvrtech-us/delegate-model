@@ -287,4 +287,14 @@ describe('regressions', { concurrency: 4, skip: h.posixSkip }, () => {
     }
     assert.deepStrictEqual(fs.readdirSync(w.home), []);
   });
+
+  test('separate messages are separated in the text, pieces of one are not', async () => {
+    const w = h.world();
+    const chunk = (text, messageId) => ({ update: { sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } } });
+    const tool = { update: { sessionUpdate: 'tool_call', toolCallId: '1', title: 'x' } };
+    const text = async (steps) => (await h.delegate(w, 'grok', { mock: { steps } })).e.text;
+    assert.strictEqual(await text([chunk('I will ', 'a'), chunk('look.', 'a'), tool, chunk('- one', 'b'), chunk(' two', 'b')]), 'I will look.\n\n- one two');
+    assert.strictEqual(await text([chunk('same ', 'a'), tool, chunk('message', 'a')]), 'same message');
+    assert.strictEqual(await text([tool, chunk('no '), chunk('ids.'), tool, chunk('Next')]), 'no ids.\n\nNext');
+  });
 });
