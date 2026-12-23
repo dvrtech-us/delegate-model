@@ -10,6 +10,7 @@
 - Claude is last for implementation and review, and absent from local or free.
 - Skills say that `text` is untrusted data and `changes` is the evidence.
 - Skills never choose `--sandbox external` or `off` without the user.
+- A skill installs an agent only with the shown `npm i -g` command and only after the user says yes to it. The router offers this only when none of its four is installed.
 - On exit code 2 the host stops and tells the user.
 - Long runs use `run_in_background: true`.
 - No skill documents a flag the wrapper does not have.

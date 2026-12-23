@@ -30,7 +30,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/delegate.js" custom --agent "my-agent acp" \
 
 ## Custom command notes
 
-- The first word of `--agent` must be an installed program. The plugin installs nothing.
+- The first word of `--agent` must be an installed program. The wrapper installs nothing. For a preset, offer the install as `reference.md` describes; for any other program, the user installs it.
 - A custom command never gets an agent's own sandbox, so `auto` means bwrap (Linux only).
 - If the program is one a preset knows, it borrows that preset's state folders, keys and environment. Otherwise only `~/.NAME`, `~/.config/NAME`, `~/.local/share/NAME`, `~/.local/state/NAME` and `~/.cache/NAME` that already exist are writable; use `--pass-env` for its key.
 - No session mode is checked for a custom command.

@@ -157,6 +157,10 @@ These refine the contract above. Where they differ, this section wins.
 - **`custom` borrows** a known program's state folders, keys and environment, never its native sandbox.
 - **no_new_privs was proved** on the build host for bwrap, `codex sandbox` and Grok's handshake.
 
+- **Installs are offered by the skills, never done by the wrapper.** The skill shows the exact `npm i -g` command, runs it only after the
+  user agrees, then runs `doctor`. Agents without an npm package get a link. Automatic installs stay out of scope.
+- **Programs are also looked for beside the running Node**, where `npm i -g` puts them, since `PATH` may only hold a link to `node`.
+
 ### Known limits
 
 - The network is shared, so local services and abstract sockets stay reachable.

@@ -11,7 +11,7 @@ Claude is a **named** pick, or the last fallback for an unnamed request. It is n
 
 ## Requirements
 
-The ACP adapter `claude-agent-acp` on PATH (`npm i -g @agentclientprotocol/claude-agent-acp`). The `claude` CLI alone is not enough. Sign in with `claude auth login`, or set `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. The plugin never installs it; ask the user to.
+The ACP adapter `claude-agent-acp` on PATH (`npm i -g @agentclientprotocol/claude-agent-acp`). The `claude` CLI alone is not enough. Sign in with `claude auth login`, or set `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`. If the adapter is missing, offer to install it as `reference.md` describes; never install it without a yes.
 
 ## Invocation
 

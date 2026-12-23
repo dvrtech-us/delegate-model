@@ -21,6 +21,7 @@ const EXTRA_BIN_DIRS = [
   path.join(os.homedir(), '.opencode', 'bin'),
   '/usr/local/bin',
   '/opt/homebrew/bin',
+  path.dirname(process.execPath), // where "npm i -g" puts programs, even if PATH only has a link to node
 ];
 const DEFAULT_PATHEXT = ['.COM', '.EXE', '.BAT', '.CMD'];
 const ALLOWED_PATHEXT = new Set(DEFAULT_PATHEXT);

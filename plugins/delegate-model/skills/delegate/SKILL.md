@@ -13,7 +13,7 @@ Only for requests that name **no** agent. A named grok, codex, opencode or claud
 node "${CLAUDE_PLUGIN_ROOT}/scripts/delegate.js" agents --json
 ```
 
-Choose only an agent with `"installed": true`. If none of the four is installed, tell the user and give the `install` text.
+Choose only an agent with `"installed": true`. If none of the four is installed, offer to install one, as described in `reference.md` ("Offer to install a missing agent"). If at least one is installed, use it and do not offer others.
 
 ## 2. Pick
 

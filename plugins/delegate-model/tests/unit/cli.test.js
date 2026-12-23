@@ -158,6 +158,11 @@ test('namesToTry and looksLikePath', () => {
   assert.deepStrictEqual(['.codex', './codex', '.\\codex', 'codex'].map(lib.looksLikePath), [false, true, true, false]);
 });
 
+test('programs beside the running node are found, as npm i -g puts them there', () => {
+  const name = path.basename(process.execPath);
+  assert.strictEqual(lib.findBinary(name, { env: { PATH: '' }, extraDirs: [lib.EXTRA_BIN_DIRS.at(-1)] }), process.execPath);
+});
+
 test('findBinary: PATHEXT on win32, the execute bit elsewhere', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dm-bin-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

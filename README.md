@@ -7,7 +7,7 @@ A marketplace repository containing one plugin, `delegate-model` (2.0.0). A host
 ## Requirements
 
 - Node 18 or newer, and Git.
-- The agents you want to use, installed and signed in by you. Codex needs `codex-acp`; Claude needs `claude-agent-acp`. The plugin installs nothing.
+- The agents you want to use, installed and signed in by you. Codex needs `codex-acp`; Claude needs `claude-agent-acp`. The wrapper installs nothing; the skills can offer to run the npm install for you, and only do so after you say yes.
 - A sandbox: Grok and Codex bring their own on Linux and macOS; other agents need bwrap, so Linux.
 
 ## Quick start

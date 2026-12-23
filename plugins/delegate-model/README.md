@@ -10,7 +10,7 @@ Every agent is driven over ACP (Agent Client Protocol v1, JSON-RPC on stdio). Th
 
 - Node 18 or newer. No npm dependencies.
 - Git, for change evidence and `--worktree`.
-- The agent you want, installed and signed in by you. The plugin never installs or downloads anything.
+- The agent you want, installed and signed in. The wrapper never installs or downloads anything. If an agent with an npm package is missing, the skill offers to install it and does so only after you say yes. You sign in yourself.
 
 | Agent | Program on PATH | Sandbox under `auto` |
 |---|---|---|

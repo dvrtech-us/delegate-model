@@ -11,7 +11,7 @@ Codex is the default pick for **adversarial review**: critiquing a plan or a dif
 
 ## Requirements
 
-The ACP adapter `codex-acp` on PATH (`npm i -g @agentclientprotocol/codex-acp`). The `codex` CLI alone is not enough. Sign in with `codex login`, or set `CODEX_API_KEY`. The plugin never installs it; ask the user to.
+The ACP adapter `codex-acp` on PATH (`npm i -g @agentclientprotocol/codex-acp`). The `codex` CLI alone is not enough. Sign in with `codex login`, or set `CODEX_API_KEY`. If the adapter is missing, offer to install it as `reference.md` describes; never install it without a yes.
 
 ## Invocation
 
