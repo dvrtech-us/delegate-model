@@ -2,7 +2,7 @@
 
 A marketplace repository containing one plugin, `delegate-model` (2.0.0). A host agent (Claude Code, Codex, Grok TUI, or anything else that loads these skills) can hand a scoped task to another agent on the same machine. Every agent is driven over ACP (Agent Client Protocol) through one Node wrapper, inside a sandbox, and the result reports what changed.
 
-**Status:** Codex and Claude have each completed one read-only prompt through 2.0 on Linux. Write mode is not proven with a real agent, so every preset is still marked `untested`.
+**Status:** Codex and Claude have passed the smoke test with real prompts through 2.0, on Linux only. Every other preset is marked `untested`.
 
 ## Requirements
 

@@ -22,14 +22,16 @@ function withEnv(vars, fn) {
 }
 const isForbidden = (p, word) => p.forbiddenArgs.some((re) => re.test(word));
 
-test('every preset has the contract shape and is untested', () => {
+test('every preset has the contract shape, and only smoke-tested ones say so', () => {
   const all = listPresets();
   const names = all.map((p) => p.name);
   assert.deepStrictEqual(names.slice(0, 4).sort(), ['claude', 'codex', 'grok', 'opencode']);
   assert.strictEqual(new Set(names).size, names.length);
   for (const p of all) {
     assert.ok(p.title && p.bin && p.installHint, p.name);
-    assert.strictEqual(p.tested, false, `${p.name}: tested needs a real prompt (tests/SMOKE.md)`);
+    // Add a platform here only after tests/SMOKE.md passed there with the real program.
+    assert.deepStrictEqual(p.testedOn, { codex: ['linux'], claude: ['linux'] }[p.name] || [], p.name);
+    assert.strictEqual(p.tested, p.testedOn.includes(process.platform), p.name);
     for (const mode of ['read', 'write']) {
       for (const sandbox of ['native', 'bwrap', 'external', 'off']) {
         const ctx = { mode, sandbox };

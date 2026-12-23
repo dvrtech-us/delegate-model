@@ -31,7 +31,7 @@ Authentication failures are JSON-RPC -32000 about authentication, or a matching 
 | qwen | `qwen --acp` | none | none |
 | kimi | `kimi acp` | none | none |
 
-Each preset also names the keys it may receive, the state folders it may write and the settings inside them that stay read-only. All are `untested`: Codex and Claude have completed a read run through 2.0, and none a write run.
+Each preset also names the keys it may receive, the state folders it may write and the settings inside them that stay read-only. Codex and Claude are tested on Linux; the others are `untested`.
 
 `custom` takes any command. A program a preset knows lends its state folders, keys and environment, never its own sandbox.
 

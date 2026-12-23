@@ -175,4 +175,4 @@ These refine the contract above. Where they differ, this section wins.
 - An agent that can write to the run folder can alter `raw.log` there. The envelope on stdout is not affected.
 - A process that clears its own environment is not found by the search for leftovers.
 - Notes an agent keeps for itself (for example memory files) are writable and may influence its later runs.
-- No preset is marked `tested` until a real read run and a real write run have completed through it (`tests/SMOKE.md`).
+- `tested` holds per platform (`testedOn` on the preset). No preset is marked until a real read run and a real write run have completed through it (`tests/SMOKE.md`).

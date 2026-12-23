@@ -2,7 +2,7 @@
 
 ## What it does
 
-`delegate.js` runs one delegated task with one agent over ACP, inside a sandbox, and prints one JSON envelope. There is no other way of driving an agent. Status: Codex and Claude have each completed one read-only prompt through 2.0 on Linux; no write run yet, so all presets are `untested`.
+`delegate.js` runs one delegated task with one agent over ACP, inside a sandbox, and prints one JSON envelope. There is no other way of driving an agent. Status: Codex and Claude have passed the smoke test with real prompts through 2.0, on Linux only; the other presets are `untested`.
 
 Protocol handling and presets are described in [acp](../acp/acp.md). The user-facing reference (options, envelope, error classes) is [reference.md](../../../../plugins/delegate-model/skills/delegate/reference.md).
 

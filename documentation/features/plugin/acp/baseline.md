@@ -10,7 +10,7 @@
 - The expected session mode is confirmed before the prompt.
 - The model reported is the agent's own statement, or `null`.
 - The agent process group is stopped before the envelope is printed.
-- A preset is marked `tested` only after a real read run and a real write run have completed through it (`tests/SMOKE.md`).
+- A preset is marked `tested` per platform (`testedOn`), and only after a real read run and a real write run have completed through it (`tests/SMOKE.md`).
 
 ## Configuration / defaults
 

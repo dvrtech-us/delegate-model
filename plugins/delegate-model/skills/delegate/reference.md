@@ -2,7 +2,7 @@
 
 Every agent is driven over ACP (Agent Client Protocol v1, JSON-RPC on stdio) by one wrapper. Never call an agent CLI directly.
 
-Codex and Claude have each completed one read-only prompt through 2.0 on Linux. No agent has completed a write run, so every preset is still `untested`. Say so if it matters to the result.
+Codex and Claude have passed the smoke test with real prompts through 2.0, on Linux only. Every other preset is `untested`. Say so if it matters to the result.
 
 ## Before the first run
 

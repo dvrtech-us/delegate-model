@@ -3,7 +3,7 @@
 /**
  * How to start each known agent over ACP, and what its own sandbox means.
  *
- * `tested` is true only after a real prompt has completed through this plugin with that agent.
+ * `testedOn` lists the platforms where that agent passed tests/SMOKE.md with real prompts; `tested` says so for this one.
  * Beyond the design contract, a preset may carry:
  *   protectedPaths      files and folders inside statePaths that must stay read-only. They hold hooks, rules
  *                       and settings the agent would load, unsandboxed, the next time it is started.
@@ -32,9 +32,11 @@ const COMMON_FORBIDDEN = [
 ];
 
 function define(p) {
+  const testedOn = p.testedOn || [];
   return Object.assign(
     {
-      tested: false,
+      testedOn,
+      tested: testedOn.includes(process.platform),
       args: () => [],
       env: () => ({}),
       ownEnv: [],
@@ -82,6 +84,7 @@ function codex() {
   const modeId = ({ mode, sandbox }) => (sandbox === 'native' && native ? native[mode] : 'external-sandbox');
   return define({
     name: 'codex',
+    testedOn: ['linux'],
     title: 'Codex',
     bin: 'codex-acp',
     native,
@@ -129,6 +132,7 @@ function claude() {
   const root = custom && path.isAbsolute(custom) ? custom : home('.claude');
   return define({
     name: 'claude',
+    testedOn: ['linux'],
     title: 'Claude Code',
     bin: 'claude-agent-acp',
     // Claude's session modes are approval rules, not an OS sandbox, so there is no native kind.

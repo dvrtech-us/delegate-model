@@ -101,7 +101,8 @@ describe('cli', { concurrency: 8, skip: h.posixSkip }, () => {
     assert.strictEqual(r.code, 0);
     const rows = JSON.parse(r.stdout);
     const by = Object.fromEntries(rows.map((x) => [x.name, x]));
-    for (const name of ['grok', 'codex', 'opencode', 'claude']) assert.deepStrictEqual([by[name].installed, by[name].tested], [true, false], name);
+    const linux = process.platform === 'linux';
+    for (const [name, tested] of [['grok', false], ['codex', linux], ['opencode', false], ['claude', linux]]) assert.deepStrictEqual([by[name].installed, by[name].tested], [true, tested], name);
     assert.strictEqual(by.claude.sandbox, 'bwrap');
     assert.strictEqual(by.codex.sandbox, 'native');
     assert.strictEqual(by.codex.program, 'codex-acp');
