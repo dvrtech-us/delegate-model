@@ -1471,12 +1471,10 @@ function gitCommand(args, st, ctx, run, script) {
   if ((word === 'lfs' || word === 'subtree') && nonOption.includes('push')) deny('git push: changes a remote');
   const scoped = () => Object.assign(fork(st), { dirs, unknownDir });
   if (word === 'config') {
-    const k = rest.findIndex((a) => /^alias\./i.test(a.s));
-    if (k >= 0 && rest[k + 1]) {
-      const value = rest[k + 1].s;
-      st.aliases.set(rest[k].s.slice(6).toLowerCase(), value);
-      if (/(^|[\s!;&|])(push|send-pack)\b/.test(value)) deny('git alias that pushes');
-    }
+    // A setting such as core.hooksPath runs a program the next time git is used, outside the sandbox.
+    const reads = rest.some((a) => /^(--(get.*|list|show-.*)|-l)$/.test(a.s)) || ['get', 'list'].includes(nonOption[0]) || nonOption.length < 2;
+    const writes = rest.some((a) => /^(--(add|unset.*|replace-all|edit|rename-section|remove-section)|-e)$/.test(a.s)) || ['set', 'unset', 'edit', 'rename-section', 'remove-section'].includes(nonOption[0]);
+    if (writes || !reads) deny('git config: changes git settings');
     return;
   }
   if (word === 'submodule' && rest.some((a) => a.s === 'foreach')) {

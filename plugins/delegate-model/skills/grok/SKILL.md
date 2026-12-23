@@ -27,7 +27,9 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/delegate.js" grok --mode write --cwd /abs/pa
 ## Grok notes
 
 - `--sandbox auto` uses Grok's own sandbox: `read-only` for read, `workspace` for write. Its `read-only` profile leaves `/tmp` writable, so for a `--cwd` under `/tmp` only the change check protects a read run.
-- Grok stops its whole run when one request is refused, for example an edit outside `--cwd`. The error is `permission_denied`, exit 1, and earlier work may be done: check `changes` and `permissions` before you retry. Keep the brief inside `--cwd`.
+- Grok drops its turn when a request is refused, for example an edit outside `--cwd`. The wrapper then asks it to go on without it, at most 5 times. After that the error is `permission_denied`, exit 1, and earlier work may be done: check `changes` and `permissions`.
+- A session keeps the sandbox it started with. `--session` with the other `--mode` or `--sandbox` fails with `usage`: start a new session and repeat the context.
+- Grok's own sandbox does not protect `.git/config`. The approval rules refuse `git config` changes, and any change is reported in `warnings`. For a stricter run use `--sandbox bwrap`, one Grok at a time: two at once collide on Grok's own service socket.
 - On Windows Grok has no enforced sandbox, so `auto` fails there.
 
 ## Always

@@ -64,6 +64,8 @@ The sandbox is the boundary. Approval answers are a second layer only.
 
 - `read`: the brief gets a read-only instruction, approvals allow only reading, and the run fails with `read_mode_violated` if files, commits or refs changed.
 - `write`: edits inside `--cwd` and ordinary commands are approved. Privilege, publish and remote actions are refused (`sudo`, `git push`, `gh`, `npm publish`, `ssh`, `docker`, `systemctl` and similar). These command checks are best effort. They read the command text and cannot see what a script or interpreter does.
+- Do not change files in `--cwd` while a run is going on there. A read run then reports `read_mode_violated`, and the agent may work from mixed versions.
+- Ask for commands in the foreground. What an agent leaves in the background is stopped when its run ends.
 - Never delegate deletes, deploys, pushes or sending messages. Prefer `--worktree` for write runs.
 
 | `--sandbox` | What it does |

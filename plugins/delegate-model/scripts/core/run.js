@@ -16,6 +16,7 @@ const runs = require('./runs');
 
 const READ_PREFIX =
   '[READ-ONLY] Do not edit, write, create, or delete files. Do not run commands that change state. Answer from inspection only.\n\n';
+const START_TRIES = 4;
 const EXIT_2 = new Set(['usage', 'not_installed', 'sandbox_unavailable']);
 
 const HINTS = {
@@ -112,6 +113,7 @@ function refineError(error, result, p, opts) {
   if (cls === 'backend_failed' && !result.sessionId && p.sandbox.kind !== 'off' && /^(error|bwrap|setpriv|warning)\b.*(sandbox|namespace|bwrap|privs)/im.test(result.stderr)) {
     cls = 'sandbox_unavailable';
   }
+  if (cls === 'usage') return { class: cls, message: error.message, hint: 'leave out --session to start a new session, and repeat the context it needs' };
   const hint = cls === 'auth_required' ? opts.preset.authHint({ headless: !process.stdout.isTTY }) : HINTS[cls] || 'see stderrTail and rawLog';
   const detail = cls === 'sandbox_unavailable' && error.class !== cls ? `: ${lib.tailLines(result.stderr, 2)}` : '';
   if (cls === 'sandbox_unavailable' && result.promptSent) {
@@ -161,7 +163,7 @@ async function run(opts, env) {
   const started = Date.now();
   const deadline = started + timeoutSecs * 1000;
 
-  const once = (session) =>
+  const attempt = (session) =>
     runSession({
       file: p.file,
       argv: p.argv,
@@ -173,9 +175,24 @@ async function run(opts, env) {
       expectMode: opts.preset.expectMode({ mode: opts.mode, sandbox: p.sandbox.kind }),
       decidePermission: decideFor({ preset: opts.preset, mode: opts.mode, cwd: p.cwd, kind: p.sandbox.kind }),
       timeoutMs: Math.max(1, deadline - Date.now()),
+      refusalEndsTurn: opts.preset.refusalEndsTurn,
       rawLog: record.rawFd,
       probeOnly,
     });
+  /** One session and prompt. Starts again only when the agent refused to start, before any prompt. */
+  const once = async (session) => {
+    for (let n = 1; ; n++) {
+      const r = await attempt(session);
+      const { startClash } = opts.preset;
+      const clash = startClash && !r.sessionId && !r.promptSent && r.error && r.error.class === 'backend_failed' && startClash.test(`${r.error.message}\n${r.stderr}`);
+      const pause = 1000 * n + Math.random() * 1500; // apart from the others that clashed
+      if (!clash || n === START_TRIES || Date.now() + pause > deadline) {
+        if (n > 1) r.warnings.push(`the agent refused to start ${clash ? n : n - 1} time(s), probably because another copy was starting; tried again`);
+        return r;
+      }
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+  };
   const evidence = () => (before ? git.compare(before, look()) : null);
 
   let result = await once(opts.session);
@@ -234,7 +251,7 @@ async function run(opts, env) {
     cwd: p.shownCwd,
     worktree: p.worktreeInfo,
     command: p.command,
-    exitCode: ok ? 0 : result.exitCode || code,
+    exitCode: ok ? 0 : code === 2 ? 2 : result.exitCode || code,
     timedOut: result.timedOut,
     durationMs: Date.now() - started,
     text: clipped.text,

@@ -12,6 +12,8 @@
  *   modelSetsMode (mode id), saveOnEnd (file written 200 ms after stdin closes),
  *   stderr, noise, onCancel ('stop'|'ignore'), stopReason, usage, metaUsage, ignoreSigterm, pidFile, emptyOnce, steps [step].
  *   onRetry (settings that replace these once the emptyOnce file exists).
+ *   failStarts ({file, times, stderr}: exit 1 that many times, counted in file).
+ *   cancelOnReject (a refused permission ends the prompt), nextSteps (the steps of later prompts).
  * Any step takes repeat (a count).
  * Steps run on session/prompt; what they observe is added to the answer text in [brackets], unless the step is quiet.
  */
@@ -25,6 +27,15 @@ const at = process.argv.indexOf('--mock-config');
 const cfg = JSON.parse((at >= 0 ? process.argv[at + 1] : process.env.MOCK_CONFIG) || '{}');
 
 if (cfg.onRetry && fs.existsSync(cfg.emptyOnce)) Object.assign(cfg, cfg.onRetry);
+
+if (cfg.failStarts) {
+  const { file, times, stderr } = cfg.failStarts;
+  fs.appendFileSync(file, 'x');
+  if (fs.readFileSync(file, 'utf8').length <= times) {
+    process.stderr.write(stderr + '\n');
+    process.exit(1);
+  }
+}
 
 const attempt = (fn) => {
   try {
@@ -45,6 +56,7 @@ let sessionId = SESSION;
 let mode = cfg.currentMode || 'auto';
 let model = 'mock-default';
 let promptId = null;
+let prompts = 0;
 let nextRequest = 9000;
 const waiting = new Map();
 
@@ -130,6 +142,10 @@ async function step(s) {
     const res = await ask(s.permission);
     const outcome = (res && res.outcome) || {};
     say(`[perm ${s.permission.kind}:${outcome.optionId || outcome.outcome || 'error'}]`);
+    if (cfg.cancelOnReject && /^reject/.test(outcome.optionId)) {
+      send({ id: promptId, result: { stopReason: 'cancelled', usage: cfg.usage } });
+      return false;
+    }
   } else if (s.write || s.append) {
     const [file, content] = s.write || s.append;
     const fn = s.write ? fs.writeFileSync : fs.appendFileSync;
@@ -160,7 +176,7 @@ async function step(s) {
 }
 
 async function prompt() {
-  let steps = cfg.steps || [{ say: 'OK' }];
+  let steps = (prompts++ && cfg.nextSteps) || cfg.steps || [{ say: 'OK' }];
   if (cfg.emptyOnce && !fs.existsSync(cfg.emptyOnce)) {
     fs.writeFileSync(cfg.emptyOnce, '1');
     steps = [];

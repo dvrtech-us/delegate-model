@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * ACP v1 client: one agent process, one session, at most one prompt.
+ * ACP v1 client: one agent process, one session, one task. A second prompt is sent only to go on after a refusal.
  * It reports what the agent said and did. Policy (sandbox, permissions, evidence) lives in the callers.
  */
 
@@ -15,6 +15,11 @@ const EXIT_GRACE_MS = 1500;
 const MAX_TIMER_MS = 2 ** 31 - 1; // setTimeout fires at once above this
 const MAX_LINE = 32 * 1024 * 1024;
 const MAX_STDERR = 1024 * 1024;
+
+const MAX_CONTINUES = 5;
+const AFTER_REFUSAL =
+  'Your last request was refused by the rules of this run, and asking again in another form will be refused too. ' +
+  'Continue the task without it, using what you already know. Then give your complete final answer, and say what you could not do.';
 
 const RPC_AUTH_REQUIRED = -32000;
 const RPC_NOT_FOUND = -32002;
@@ -114,6 +119,7 @@ class Rpc {
       const data = msg.error.data == null ? '' : typeof msg.error.data === 'string' ? msg.error.data : JSON.stringify(msg.error.data);
       const err = new Error(String(msg.error.message || 'agent error') + (data ? `: ${data.slice(0, 500)}` : ''));
       err.code = msg.error.code;
+      err.reason = msg.error.data && msg.error.data.code; // Grok's own code; the message may be cut
       p.reject(err);
     } else {
       const result = msg.result || {};
@@ -175,6 +181,12 @@ function flatOptions(opt) {
 }
 
 /** What the agent last reported about its session. The newest report wins, whichever field carried it. */
+/** Adds the numbers of one prompt to the total of the run. */
+function addUsage(total, usage) {
+  for (const [k, v] of Object.entries(usage)) total[k] = typeof v === 'number' && typeof total[k] === 'number' ? total[k] + v : v;
+  return total;
+}
+
 const isId = (v) => typeof v === 'string' && v !== '';
 
 class SessionState {
@@ -468,7 +480,10 @@ async function runSession(o) {
           await rpc.request('session/load', Object.assign({ sessionId: o.session }, params), handshakeMs, (r) => state.absorb(r));
           out.sessionId = o.session;
         } catch (err) {
-          const unknown = [RPC_INVALID_PARAMS, RPC_NOT_FOUND].includes(err.code) || lib.UNKNOWN_SESSION_RE.test(err.message);
+          if (err.reason === 'sandbox_mismatch') {
+            throw new ClientError('usage', `session ${o.session} was started with a different --mode or --sandbox, and this agent cannot change that`);
+          }
+          const unknown = [RPC_INVALID_PARAMS, RPC_NOT_FOUND].includes(err.code) || err.reason === 'FS_NOT_FOUND' || lib.UNKNOWN_SESSION_RE.test(err.message);
           if (rpc.dead || !unknown) throw err;
           out.warnings.push(`session ${o.session} was not found; started a new one`);
         }
@@ -494,14 +509,22 @@ async function runSession(o) {
       }
       collecting = true;
       out.promptSent = true;
-      const res = await rpc.request('session/prompt', {
-        sessionId: out.sessionId,
-        prompt: [{ type: 'text', text: o.brief || '' }],
-      });
+      const prompt = async (words) => {
+        const res = await rpc.request('session/prompt', { sessionId: out.sessionId, prompt: [{ type: 'text', text: words }] });
+        out.stopReason = res.stopReason || null;
+        const usage = res.usage || (res._meta && res._meta.usage); // Grok reports it under _meta
+        if (usage && typeof usage === 'object') out.usage = Object.assign({}, out.usage, addUsage(spent, usage));
+      };
+      const spent = {};
+      const refusals = () => out.permissions.filter((d) => d.decision === 'reject').length;
+      let before = 0;
+      await prompt(o.brief || '');
+      // Some agents drop the whole turn at a refusal. The next requests are judged like the first.
+      for (let n = 0; n < MAX_CONTINUES && o.refusalEndsTurn && out.stopReason === 'cancelled' && !cancelled && refusals() > before; n++) {
+        before = refusals();
+        await prompt(AFTER_REFUSAL);
+      }
       collecting = false;
-      out.stopReason = res.stopReason || null;
-      const usage = res.usage || (res._meta && res._meta.usage); // Grok reports it under _meta
-      if (usage && typeof usage === 'object') out.usage = Object.assign({}, out.usage, usage);
       if (abort) throw abort;
       if (out.timedOut) throw new ClientError('timeout', 'agent exceeded --timeout');
       if (out.stopReason !== 'end_turn') {

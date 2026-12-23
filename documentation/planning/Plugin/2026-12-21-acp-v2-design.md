@@ -159,6 +159,11 @@ These refine the contract above. Where they differ, this section wins.
 
 - **Installs are offered by the skills, never done by the wrapper.** The skill shows the exact `npm i -g` command, runs it only after the
   user agrees, then runs `doctor`. Agents without an npm package get a link. Automatic installs stay out of scope.
+- **Going on after a refusal** (`refusalEndsTurn`): Grok drops its turn when a request is refused, which lost all earlier work. The
+  client then sends a second prompt in the same session, at most 5 times. Every request is still judged by the same rules.
+- **Starting again after a clash** (`startClash`): Grok can refuse to start while another Grok starts. Before any session or prompt
+  exists, the wrapper tries again, at most 4 starts in all. Seen with real runs; the retry itself is only proven with the mock.
+- **`git config` changes are refused** by the approval rules; reading is allowed.
 - **OpenCode's service password is hidden** (`hiddenPaths` on the preset). Its background service runs commands outside our sandbox,
   and the network is shared. `opencode acp` starts its own server inside the sandbox.
 - **Programs are also looked for beside the running Node**, where `npm i -g` puts them, since `PATH` may only hold a link to `node`.
@@ -177,6 +182,8 @@ These refine the contract above. Where they differ, this section wins.
 - An agent that can write to the run folder can alter `raw.log` there. The envelope on stdout is not affected.
 - A process that clears its own environment is not found by the search for leftovers.
 - If OpenCode's background service is first started, or rewrites its files, during a run, that run's agent may read the password.
+- Grok's native sandbox can write `.git/config`. The rules refuse the plain command and the change is reported, but a script could
+  still do it. bwrap prevents it, but only one Grok at a time runs there: its service socket is named after a process id that is always 2.
 - Under a native sandbox an agent may be able to read files in the home folder, such as that password.
 - Notes an agent keeps for itself (for example memory files) are writable and may influence its later runs.
 - `tested` holds per platform (`testedOn` on the preset). No preset is marked until a real read run and a real write run have completed through it (`tests/SMOKE.md`).

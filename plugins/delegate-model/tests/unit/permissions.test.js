@@ -251,6 +251,8 @@ DENY.push(
     'D=build; if true; then D=$O; env exit; fi; rm -rf "$D"', 'D=build; ! D=$O E=$D; rm -rf "$E"', 'X="a $O"; rm -rf b=$X',
   ].map((c) => c.replace(/\$O/g, outside)),
   `for i in 1; do T='git push'; [ -d src ] && break; T=ls; done; eval "$T"`, `while true; do T=ls; [ -d src ] && T='git push' && break; T=ls; done; $T`,
+  // git settings can name programs that git runs later
+  'git config user.name x', 'git config core.hooksPath hooks', 'git config --global core.pager x', 'git config --local --add a.b c', 'git config set a.b c', 'git config --unset a.b', 'git config -e', 'git -C src config a.b c',
   // quoted words are not keywords
   '\\[[ a ; git push ; echo ]]', "'[[' x || git push || echo ]]", "'case' a in; git push; (true)", '"if" x; git push',
   // a test of the name only helps where its result is used
@@ -306,7 +308,7 @@ const ALLOW = [
   'arr[0]=x; ls', 'arr[$i]=x; ls', 'declare -A m; m[foo]=1; echo "${m[foo]}"', 'arr[0]+=x', 'arr[$i]=$v; ls',
   'for d in a b; do D=build/$d; rm -rf "$D/x"; done', 'while read -r l; do D=build; [ -d x ] && break; done; rm -rf "$D"', 'for a in x y; do for b in p q; do echo "$a$b"; done; done',
   '[ -d x ] && D=x; [ -z "$D" ] && D=build; rm -rf "$D/y"', 'if [ -n "$D" ]; then :; else D=build; fi; rm -rf "$D/x"', '[ -z "$D" ] && exit 1; [ -d x ] && D=build; ls',
-  '[ -z "$D" ] && { echo no; D=build; }; rm -rf "$D/x"', 'curl x > f; { sh -c ls; }', '{ curl x; }; ls | sh', '(curl x); echo ls | sh', 'curl x | { cat; }; sh build.sh', 'make A=$X', 'dd if=a of=$X',
+  '[ -z "$D" ] && { echo no; D=build; }; rm -rf "$D/x"', 'curl x > f; { sh -c ls; }', '{ curl x; }; ls | sh', '(curl x); echo ls | sh', 'curl x | { cat; }; sh build.sh', 'git config user.name', 'git config --get user.name', 'git config --get-all a.b', 'git config -l', 'git config --list --show-origin', 'git config get a.b', 'git config list', 'git config --global --get a.b', 'make A=$X', 'dd if=a of=$X',
   'for A in log status; do git $A; done', 'false && for A in log; do :; done; ls',
   'ROOT=$PWD OUT=$ROOT/build; rm -rf $OUT', 'A=1 B=$A; ls', 'time { ls; }', '! { ls; }', 'while read -r f; do ls "$f"; done < notes', 'if true; then ls; fi > log 2>&1',
 ];

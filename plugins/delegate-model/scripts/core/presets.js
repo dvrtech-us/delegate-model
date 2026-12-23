@@ -9,6 +9,8 @@
  *                       and settings the agent would load, unsandboxed, the next time it is started.
  *   readPaths           the agent's own configuration outside statePaths: visible under bwrap, never writable.
  *   hiddenPaths         files in the folders above that the agent must not read, under bwrap.
+ *   startClash          error text that means: it did not start because another copy was starting. Tried again.
+ *   refusalEndsTurn     it drops its turn when a request is refused; the client asks it to go on.
  *   watchedJson         state files that also hold settings; tripwire.js reports changes to the picked keys.
  *   approvalsEscalate   under the agent's own sandbox, an approval means "run this outside the sandbox".
  */
@@ -47,6 +49,8 @@ function define(p) {
       protectedPaths: [],
       readPaths: [],
       hiddenPaths: [],
+      startClash: null,
+      refusalEndsTurn: false,
       watchedJson: [],
       approvalsEscalate: false,
       forbiddenArgs: COMMON_FORBIDDEN,
@@ -70,6 +74,9 @@ function grok() {
     args: ({ mode, sandbox }) => ['--sandbox', sandbox === 'native' && native ? native[mode] : 'off', 'agent', '--no-leader', 'stdio'],
     ownEnv: ['XAI_API_KEY'],
     statePaths: [root],
+    // Grok sometimes replaces managed_config.toml. Another one starting then finds its mount of that file gone and refuses.
+    refusalEndsTurn: true,
+    startClash: /hook write-deny|background service exited during startup/,
     protectedPaths: under(root, [
       'config.toml', 'managed_config.toml', 'requirements.toml', 'sandbox.toml', 'trusted_folders.toml', 'mcp.json', 'lsp.json',
       'hooks', 'hooks-paths', 'rules', 'agents', 'roles', 'skills', 'commands', 'installed-plugins', 'bin', 'downloads', 'runtime', 'AGENTS.md',
@@ -266,6 +273,8 @@ function customPreset(words) {
     protectedPaths: known ? known.protectedPaths : [],
     readPaths: known ? known.readPaths : [],
     hiddenPaths: known ? known.hiddenPaths : [],
+    startClash: known ? known.startClash : null,
+    refusalEndsTurn: known ? known.refusalEndsTurn : false,
     watchedJson: known ? known.watchedJson : [],
     installHint: 'install the agent, or give its full path in --agent',
     authHint: known ? known.authHint : () => `sign in with ${name} in a terminal, or pass its key with --pass-env NAME`,

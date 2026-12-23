@@ -236,7 +236,6 @@ describe('client', { concurrency: 8 }, () => {
     const r = await run({ onCancel: 'stop', steps: [{ hang: true }] }, { timeoutMs: 500 });
     assert.deepStrictEqual([r.error.class, r.timedOut, r.ok], ['timeout', true, false]);
     assert.ok(r.methods.includes('session/cancel'));
-    assert.strictEqual(lib.getActiveChild(), null);
   });
 
   test('an agent that ignores cancel and SIGTERM is killed', { skip: process.platform === 'win32' && 'POSIX signals' }, async () => {
@@ -245,4 +244,10 @@ describe('client', { concurrency: 8 }, () => {
     assert.strictEqual(r.error.class, 'timeout');
     assert.throws(() => process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0));
   });
+});
+
+// Outside the suite: its tests run at the same time in this process, and there is one current agent per process.
+test('no agent is current once a run has ended', async () => {
+  await run({ steps: [{ say: 'OK' }] });
+  assert.strictEqual(lib.getActiveChild(), null);
 });

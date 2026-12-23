@@ -313,4 +313,44 @@ describe('regressions', { concurrency: 4, skip: h.posixSkip }, () => {
     const { e } = await h.delegate(w, 'opencode', { mode: 'write', mock: { steps } });
     assert.strictEqual(e.text, '[sh:ok][sh:1][sh:ok][sh:1]');
   });
+
+  test('grok: a clash with another start is tried again, any other failed start is not', async () => {
+    const w = h.world();
+    const start = async (name, stderr, times) => {
+      const file = path.join(w.root, name);
+      const { e } = await h.delegate(w, 'grok', { mock: { failStarts: { file, times, stderr } } });
+      return { e, starts: fs.readFileSync(file, 'utf8').length };
+    };
+    const [clash, other] = await Promise.all([start('a', 'error: required hook write-deny mounts not verified after apply; refusing to start', 1), start('b', 'error: bad config', 1)]);
+    assert.ok(clash.e.ok, JSON.stringify(clash.e.error));
+    assert.strictEqual(clash.starts, 2);
+    assert.ok(clash.e.warnings.some((s) => /refused to start 1 time/.test(s)));
+    assert.deepStrictEqual([other.e.error.class, other.starts], ['backend_failed', 1]);
+  });
+
+  test('grok: a session it does not know is replaced, one from another mode is refused', async () => {
+    const w = h.world();
+    const load = (data) => h.delegate(w, 'grok', { args: ['--session', 'old'], mock: { errors: { 'session/load': { code: -32603, message: 'x', data } } } });
+    const gone = await load({ code: 'FS_NOT_FOUND' });
+    assert.deepStrictEqual([gone.e.ok, gone.e.sessionRetried], [true, true]);
+    const { code, e } = await load({ message: 'long '.repeat(200), code: 'sandbox_mismatch' });
+    assert.deepStrictEqual([code, e.exitCode, e.error.class], [2, 2, 'usage']);
+    assert.match(e.error.hint, /leave out --session/);
+    assert.ok(!h.methods(e).includes('session/prompt'));
+  });
+
+  test('grok goes on after a refusal ended its turn; others and endless refusals do not', async () => {
+    const w = h.world();
+    const steps = [{ permission: { kind: 'edit', locations: [{ path: '/etc/x' }] } }, { say: 'never' }];
+    const prompts = (e) => h.methods(e).filter((m) => m === 'session/prompt').length;
+    const go = (agent, extra, args = []) => h.delegate(w, agent, { mode: 'write', args, mock: Object.assign({ cancelOnReject: true, steps, usage: { totalTokens: 5 } }, extra) });
+    const [on, endless, other] = await Promise.all([
+      go('grok', { nextSteps: [{ say: 'answer' }] }), go('grok', {}), go('codex', { currentMode: 'workspace-write', nextSteps: [{ say: 'answer' }] }, NATIVE),
+    ]);
+    assert.ok(on.e.ok, JSON.stringify(on.e.error));
+    assert.match(on.e.text, /answer$/);
+    assert.deepStrictEqual([prompts(on.e), on.e.usage.totalTokens, on.e.permissions[0].decision], [2, 10, 'reject']);
+    assert.deepStrictEqual([prompts(endless.e), endless.e.error.class, endless.code], [6, 'permission_denied', 1]);
+    assert.deepStrictEqual([prompts(other.e), other.e.error.class], [1, 'permission_denied']);
+  });
 });
