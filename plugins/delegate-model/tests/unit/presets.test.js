@@ -30,7 +30,7 @@ test('every preset has the contract shape, and only smoke-tested ones say so', (
   for (const p of all) {
     assert.ok(p.title && p.bin && p.installHint, p.name);
     // Add a platform here only after tests/SMOKE.md passed there with the real program.
-    assert.deepStrictEqual(p.testedOn, { grok: ['linux'], codex: ['linux'], claude: ['linux'] }[p.name] || [], p.name);
+    assert.deepStrictEqual(p.testedOn, { grok: ['linux'], codex: ['linux'], claude: ['linux'], opencode: ['linux'] }[p.name] || [], p.name);
     assert.strictEqual(p.tested, p.testedOn.includes(process.platform), p.name);
     for (const mode of ['read', 'write']) {
       for (const sandbox of ['native', 'bwrap', 'external', 'off']) {

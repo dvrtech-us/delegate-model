@@ -8,6 +8,7 @@
  *   protectedPaths      files and folders inside statePaths that must stay read-only. They hold hooks, rules
  *                       and settings the agent would load, unsandboxed, the next time it is started.
  *   readPaths           the agent's own configuration outside statePaths: visible under bwrap, never writable.
+ *   hiddenPaths         files in the folders above that the agent must not read, under bwrap.
  *   watchedJson         state files that also hold settings; tripwire.js reports changes to the picked keys.
  *   approvalsEscalate   under the agent's own sandbox, an approval means "run this outside the sandbox".
  */
@@ -45,6 +46,7 @@ function define(p) {
       statePaths: [],
       protectedPaths: [],
       readPaths: [],
+      hiddenPaths: [],
       watchedJson: [],
       approvalsEscalate: false,
       forbiddenArgs: COMMON_FORBIDDEN,
@@ -154,6 +156,7 @@ function claude() {
 function opencode() {
   return define({
     name: 'opencode',
+    testedOn: ['linux'],
     title: 'OpenCode',
     bin: 'opencode',
     args: () => ['acp'],
@@ -166,8 +169,14 @@ function opencode() {
       path.join(fromEnv('XDG_STATE_HOME', '.local', 'state'), 'opencode'),
       path.join(fromEnv('XDG_CACHE_HOME', '.cache'), 'opencode'),
     ],
+    // The address and password of OpenCode's background service, which runs commands outside our sandbox. `acp` starts
+    // its own server and does not need them.
+    hiddenPaths: [
+      path.join(fromEnv('XDG_STATE_HOME', '.local', 'state'), 'opencode', 'service.json'),
+      path.join(fromEnv('XDG_CONFIG_HOME', '.config'), 'opencode', 'service.json'),
+    ],
     forbiddenArgs: COMMON_FORBIDDEN.concat([/^--(cwd|hostname|port|mdns|cors)(=|$)/]),
-    installHint: 'install OpenCode and put it on PATH: https://opencode.ai',
+    installHint: 'npm i -g @opencode/cli',
     authHint: ({ headless }) => (headless ? 'pass the provider key with --pass-env NAME, or run `opencode auth login`' : 'run `! opencode auth login`'),
   });
 }
@@ -256,6 +265,7 @@ function customPreset(words) {
     statePaths: known ? known.statePaths : guessed.filter((p) => fs.existsSync(p)),
     protectedPaths: known ? known.protectedPaths : [],
     readPaths: known ? known.readPaths : [],
+    hiddenPaths: known ? known.hiddenPaths : [],
     watchedJson: known ? known.watchedJson : [],
     installHint: 'install the agent, or give its full path in --agent',
     authHint: known ? known.authHint : () => `sign in with ${name} in a terminal, or pass its key with --pass-env NAME`,

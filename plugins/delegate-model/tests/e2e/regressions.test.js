@@ -302,4 +302,15 @@ describe('regressions', { concurrency: 4, skip: h.posixSkip }, () => {
     const { e } = await h.delegate(h.world(), 'grok', { mock: { metaUsage: { totalTokens: 7 } } });
     assert.deepStrictEqual(e.usage, { totalTokens: 7 });
   });
+
+  test("opencode cannot read its background service's password", { skip: h.bwrapSkip }, async () => {
+    const w = h.world();
+    for (const dir of ['.local/state/opencode', '.config/opencode']) {
+      fs.mkdirSync(path.join(w.home, dir), { recursive: true });
+      for (const file of ['service.json', 'other.json']) fs.writeFileSync(path.join(w.home, dir, file), 'secret');
+    }
+    const steps = ['.local/state', '.config'].flatMap((d) => [{ sh: `test -s $HOME/${d}/opencode/other.json` }, { sh: `test -s $HOME/${d}/opencode/service.json` }]);
+    const { e } = await h.delegate(w, 'opencode', { mode: 'write', mock: { steps } });
+    assert.strictEqual(e.text, '[sh:ok][sh:1][sh:ok][sh:1]');
+  });
 });

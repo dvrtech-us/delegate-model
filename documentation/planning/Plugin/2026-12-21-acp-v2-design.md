@@ -159,6 +159,8 @@ These refine the contract above. Where they differ, this section wins.
 
 - **Installs are offered by the skills, never done by the wrapper.** The skill shows the exact `npm i -g` command, runs it only after the
   user agrees, then runs `doctor`. Agents without an npm package get a link. Automatic installs stay out of scope.
+- **OpenCode's service password is hidden** (`hiddenPaths` on the preset). Its background service runs commands outside our sandbox,
+  and the network is shared. `opencode acp` starts its own server inside the sandbox.
 - **Programs are also looked for beside the running Node**, where `npm i -g` puts them, since `PATH` may only hold a link to `node`.
 
 ### Known limits
@@ -174,5 +176,7 @@ These refine the contract above. Where they differ, this section wins.
 - Outside bwrap, and not on Linux, a detached background process can outlive the run.
 - An agent that can write to the run folder can alter `raw.log` there. The envelope on stdout is not affected.
 - A process that clears its own environment is not found by the search for leftovers.
+- If OpenCode's background service is first started, or rewrites its files, during a run, that run's agent may read the password.
+- Under a native sandbox an agent may be able to read files in the home folder, such as that password.
 - Notes an agent keeps for itself (for example memory files) are writable and may influence its later runs.
 - `tested` holds per platform (`testedOn` on the preset). No preset is marked until a real read run and a real write run have completed through it (`tests/SMOKE.md`).

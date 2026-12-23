@@ -231,7 +231,7 @@ describe('runs', { concurrency: 6, skip: h.posixSkip }, () => {
       assert.deepStrictEqual(h.methods(e).filter((m) => !/set_mode|set_config/.test(m)), ['initialize', 'session/new']);
       assert.strictEqual(e.mode, 'read');
       assert.strictEqual(e.text, '');
-      assert.strictEqual(e.doctor.tested, process.platform === 'linux' && agent !== 'opencode');
+      assert.strictEqual(e.doctor.tested, process.platform === 'linux');
       assert.ok(e.doctor.removedEnv.includes('GH_TOKEN'));
       assert.doesNotMatch(r.stdout, /secret-value/);
     });

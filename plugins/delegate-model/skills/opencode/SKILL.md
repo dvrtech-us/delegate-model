@@ -11,7 +11,9 @@ opencode is the default pick for a **local, free or offline** pass, since it can
 
 ## Requirements
 
-`opencode` on PATH with a provider set up (`opencode auth login`, or a local server that is already running). No adapter is needed.
+`opencode` on PATH (`npm i -g @opencode/cli`; if it is missing, offer to install it as `reference.md` describes). No adapter is needed. Set up a provider with `opencode auth login`, or add a local server under `providers` in `~/.config/opencode/opencode.jsonc`.
+
+**With no provider set up, OpenCode uses its own free hosted models, so the brief and code leave the machine.** For a local or offline pass, run `doctor opencode` first and check that `model` is the local one, or pass `--model provider/model`.
 
 ## Invocation
 
@@ -32,6 +34,7 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/delegate.js" opencode --mode write --cwd /ab
 - Under bwrap OpenCode can read `~/.config/opencode`, including local model providers, but not change it. `OPENCODE_CONFIG_CONTENT` is passed through unchanged.
 - Provider keys such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` are removed for opencode. Keep one with `--pass-env NAME`.
 - opencode usually does not ask for approval, so the sandbox is what limits it. Read mode uses its `plan` mode, which blocks its edit tool, not its shell.
+- OpenCode's background service (`opencode service`) runs outside the sandbox. `opencode acp` does not use it, and under bwrap its address and password are hidden from the agent.
 - There is no reachability check for a local server. Make sure it is running; `--timeout` is the only limit on a hang.
 
 ## Always

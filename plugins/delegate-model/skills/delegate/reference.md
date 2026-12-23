@@ -2,7 +2,7 @@
 
 Every agent is driven over ACP (Agent Client Protocol v1, JSON-RPC on stdio) by one wrapper. Never call an agent CLI directly.
 
-Grok, Codex and Claude have passed the smoke test with real prompts through 2.0, on Linux only. Every other preset is `untested`. Say so if it matters to the result.
+Grok, Codex, Claude and OpenCode have passed the smoke test with real prompts through 2.0, on Linux only. Every other preset is `untested`. Say so if it matters to the result.
 
 ## Before the first run
 
@@ -13,7 +13,7 @@ Grok, Codex and Claude have passed the smoke test with real prompts through 2.0,
 | `grok` | `grok` | `grok login`, or `XAI_API_KEY` |
 | `codex` | `codex-acp` (`npm i -g @agentclientprotocol/codex-acp`) | `codex login`, or `CODEX_API_KEY` |
 | `claude` | `claude-agent-acp` (`npm i -g @agentclientprotocol/claude-agent-acp`) | `claude auth login`, `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` |
-| `opencode` | `opencode` | `opencode auth login` |
+| `opencode` | `opencode` (`npm i -g @opencode/cli`) | `opencode auth login` |
 
 Other presets: `gemini`, `copilot`, `cursor` (program `cursor-agent`), `goose`, `qwen`, `kimi`. The wrapper itself never installs or downloads anything.
 

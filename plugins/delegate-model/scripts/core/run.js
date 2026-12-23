@@ -75,12 +75,12 @@ function plan(opts, env) {
   const cwd = realDir(effectiveCwd);
   const child = buildChildEnv({ preset, mode, sandbox: sandbox.kind, base: env, passEnv: opts.passEnv });
   const args = preset.args({ mode, sandbox: sandbox.kind }).concat(opts.extraArgs);
-  const { statePaths, protectedPaths, readPaths, watchedJson } = preset;
+  const { statePaths, protectedPaths, readPaths, hiddenPaths, watchedJson } = preset;
   if (sandbox.kind === 'bwrap' && !opts.dryRun) {
     for (const p of statePaths) if (!fs.existsSync(p) && !path.extname(p.replace(/\/\./g, '/'))) lib.mkdir0700(p);
   }
   const gitDirs = opts.worktreeRequested && opts.dryRun ? git.gitDirs(opts.cwd) : git.gitDirs(cwd);
-  const wrapped = wrapCommand({ plan: sandbox, bin, args, cwd, mode, statePaths, protectedPaths, readPaths, gitDirs, dryRun: opts.dryRun });
+  const wrapped = wrapCommand({ plan: sandbox, bin, args, cwd, mode, statePaths, protectedPaths, readPaths, hiddenPaths, gitDirs, dryRun: opts.dryRun });
   return {
     cwd,
     shownCwd: effectiveCwd,

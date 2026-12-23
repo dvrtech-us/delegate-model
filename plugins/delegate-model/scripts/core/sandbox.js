@@ -269,7 +269,7 @@ function guardGitDir(ops, dir, prepare) {
   for (const rel of readOnly) addOp(ops, realOrNull(at(rel)) || at(rel), 'ro');
 }
 
-function bwrapArgs({ plan, bin, cwd, mode, statePaths, protectedPaths, readPaths, gitDirs, prepare }) {
+function bwrapArgs({ plan, bin, cwd, mode, statePaths, protectedPaths, readPaths, hiddenPaths, gitDirs, prepare }) {
   const ops = new Map();
   const workdir = realOrNull(cwd) || path.resolve(cwd);
 
@@ -316,6 +316,11 @@ function bwrapArgs({ plan, bin, cwd, mode, statePaths, protectedPaths, readPaths
     const top = covering(ops, real);
     if (top && top.type === 'tmpfs') continue;
     addOp(ops, real, 'hide');
+  }
+  // Inside the agent's own folders, so the rule above leaves them visible.
+  for (const p of hiddenPaths || []) {
+    const real = realOrNull(p);
+    if (real) addOp(ops, real, 'hide');
   }
 
   const dirs = (gitDirs || []).map(realOrNull).filter(Boolean);
@@ -382,11 +387,11 @@ function bwrapArgs({ plan, bin, cwd, mode, statePaths, protectedPaths, readPaths
  * Build the command to spawn. In bwrap write mode this creates the git
  * placeholders described at guardGitDir(); pass dryRun to leave the disk alone.
  */
-function wrapCommand({ plan, bin, args, cwd, mode, statePaths, protectedPaths, readPaths, gitDirs, dryRun }) {
+function wrapCommand({ plan, bin, args, cwd, mode, statePaths, protectedPaths, readPaths, hiddenPaths, gitDirs, dryRun }) {
   let file = bin;
   let argv = (args || []).slice();
   if (plan.kind === 'bwrap') {
-    const mounts = bwrapArgs({ plan, bin, cwd, mode, statePaths, protectedPaths, readPaths, gitDirs, prepare: !dryRun });
+    const mounts = bwrapArgs({ plan, bin, cwd, mode, statePaths, protectedPaths, readPaths, hiddenPaths, gitDirs, prepare: !dryRun });
     argv = mounts.concat(['--', bin], argv);
     file = plan.bwrap || 'bwrap';
   }
